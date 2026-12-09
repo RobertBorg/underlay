@@ -116,11 +116,15 @@ default arch.conf
 timeout 0
 editor no
 CONF
+# TERM=dumb is for PID 1 only (gettys set their own): otherwise systemd asks
+# the console for its size and name with escape sequences, and the serial
+# console, a log file on the Mac, never answers. Each wait cost a second, in
+# the initramfs and again on the root.
 cat > /mnt/boot/loader/entries/arch.conf <<CONF
 title   Arch Linux ARM
 linux   /Image
 initrd  /initramfs-linux.img
-options root=UUID=$ROOT_UUID rw console=hvc0 quiet
+options root=UUID=$ROOT_UUID rw console=hvc0 quiet TERM=dumb
 CONF
 ESP_UUID=$(blkid -s UUID -o value "$ESP")
 cat > /mnt/etc/fstab <<CONF
