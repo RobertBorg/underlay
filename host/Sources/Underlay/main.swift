@@ -57,6 +57,7 @@ final class App: NSObject, NSApplicationDelegate {
     var modes: [Int: ScreenMode] = [:]
     var vm: Process?
     var network: Process?
+    var stopping = false
     var control: Control!
     var display: DisplayChannel!
     var frames = 0
@@ -69,7 +70,6 @@ final class App: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         do {
-            control = try Control()
             display = try DisplayChannel()
         } catch {
             fail("\(error.localizedDescription)")
@@ -78,40 +78,8 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self else { return }
             framesLock.lock(); frames += 1; framesLock.unlock()
         }
-
-        let screens = Screens.current()
-        var args: [String] = []
-        for slot in 0..<Screens.count {
-            let fallback = slot == Screens.builtIn ? Screens.builtInFallback : Screens.externalFallback
-            let mode = screens[slot].map(Screens.mode) ?? fallback
-            modes[slot] = mode
-            args += ["--display", mode.arg + (screens[slot] == nil ? ",off" : "")]
-        }
-
-        control.serve { [weak self] in
-            DispatchQueue.main.async { self?.vmGone() }
-        }
         display.start()
-
-        let vmArgs = args + ["--control", control.path, "--display-service", display.name]
-        if options.bundled {
-            // Unpacking the image on first run takes a while; the screen is
-            // already the guest's, black, meanwhile.
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                do {
-                    try Bundled.prepareDisk()
-                    let (net, sock) = try Bundled.startNetwork()
-                    DispatchQueue.main.async {
-                        self?.network = net
-                        self?.startVM(Bundled.underlaydArguments(net: sock) + vmArgs)
-                    }
-                } catch {
-                    DispatchQueue.main.async { self?.fail("\(error.localizedDescription)") }
-                }
-            }
-        } else {
-            startVM(options.passthrough + vmArgs)
-        }
+        boot()
 
         NSApp.setActivationPolicy(.regular)
         if !options.windowed {
@@ -157,13 +125,61 @@ final class App: NSObject, NSApplicationDelegate {
         self.usr2 = usr2
     }
 
+    /// Starts the guest: a control socket of its own for each boot, the
+    /// displays as they are now, and in the bundle the disk and network.
+    func boot() {
+        do {
+            control = try Control()
+        } catch {
+            fail("\(error.localizedDescription)")
+        }
+        // underlayd's exit, not the socket closing, ends or restarts a boot.
+        control.serve {}
+
+        let screens = Screens.current()
+        var args: [String] = []
+        for slot in 0..<Screens.count {
+            let fallback = slot == Screens.builtIn ? Screens.builtInFallback : Screens.externalFallback
+            let mode = screens[slot].map(Screens.mode) ?? fallback
+            modes[slot] = mode
+            args += ["--display", mode.arg + (screens[slot] == nil ? ",off" : "")]
+        }
+        let vmArgs = args + ["--control", control.path, "--display-service", display.name]
+        if options.bundled {
+            // Unpacking the image on first run takes a while; the screen is
+            // already the guest's, black, meanwhile.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    try Bundled.prepareDisk()
+                    let (net, sock) = try Bundled.startNetwork()
+                    DispatchQueue.main.async {
+                        self?.network = net
+                        self?.startVM(Bundled.underlaydArguments(net: sock) + vmArgs)
+                    }
+                } catch {
+                    DispatchQueue.main.async { self?.fail("\(error.localizedDescription)") }
+                }
+            }
+        } else {
+            startVM(options.passthrough + vmArgs)
+        }
+    }
+
     func startVM(_ arguments: [String]) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: options.underlayd)
         p.arguments = arguments
         p.terminationHandler = { [weak self] proc in
             NSLog("Underlay: underlayd exited with %d", proc.terminationStatus)
-            DispatchQueue.main.async { self?.vmGone() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if proc.terminationReason == .exit, proc.terminationStatus == Proto.resetExitCode,
+                   !self.stopping {
+                    self.reboot()
+                } else {
+                    self.vmGone()
+                }
+            }
         }
         do { try p.run() } catch { fail("starting \(options.underlayd): \(error.localizedDescription)") }
         vm = p
@@ -233,7 +249,16 @@ final class App: NSObject, NSApplicationDelegate {
         exit(1)
     }
 
+    /// The guest reset itself: start it again in the same windows.
+    func reboot() {
+        NSLog("Underlay: the guest rebooted")
+        if network?.isRunning == true { network?.terminate() }
+        network = nil
+        boot()
+    }
+
     func stop() {
+        stopping = true
         control.send(Proto.stop())
         // Give the guest time to power off, then make sure.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.vm?.terminate() }

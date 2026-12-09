@@ -21,6 +21,10 @@ pub const VERSION: u32 = 1;
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
 
+/// underlayd's exit status when the guest reset itself rather than powering
+/// off, so the app starts it again.
+pub const RESET_EXIT_CODE: u8 = 100;
+
 /// Largest payload either side sends or accepts.
 pub const MAX_PAYLOAD: usize = 64 * 1024;
 

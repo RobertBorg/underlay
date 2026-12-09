@@ -226,6 +226,12 @@ fn main() -> Result<()> {
             )?
         };
     }
+    unsafe {
+        k(
+            "krun_set_reset_exit_code",
+            krun::krun_set_reset_exit_code(ctx, underlay_proto::RESET_EXIT_CODE),
+        )?;
+    }
     if let Some(kernel) = &args.kernel {
         let kernel = cstr(kernel)?;
         let initrd = args.initrd.as_deref().map(cstr).transpose()?;

@@ -1,4 +1,4 @@
-// The control socket: the app listens, underlayd connects once.
+// The control socket: the app listens, underlayd connects once per boot.
 import Foundation
 
 final class Control {
@@ -7,8 +7,12 @@ final class Control {
     private var fd: Int32 = -1
     private let lock = NSLock()
 
+    private static var boots = 0
+
     init() throws {
-        path = (NSTemporaryDirectory() as NSString).appendingPathComponent("underlay-\(getpid()).sock")
+        // One path per boot: the previous socket's deinit unlinks its own.
+        Control.boots += 1
+        path = (NSTemporaryDirectory() as NSString).appendingPathComponent("underlay-\(getpid())-\(Control.boots).sock")
         unlink(path)
         listenFD = socket(AF_UNIX, SOCK_STREAM, 0)
         var addr = sockaddr_un()
