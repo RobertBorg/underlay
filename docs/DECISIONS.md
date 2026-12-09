@@ -145,3 +145,39 @@ idle (`top`, unofficial).
 Revisit if KosmicKrisp gains real dma-buf or modifier support, if a
 client needs input attachments on shared buffers, or if the version
 override breaks an application that relies on transform feedback.
+
+## 7. Frames reach the app as IOSurfaces over Mach; the guest's buffer is blitted once
+
+*2026-12-09*
+
+The app owns the windows and `underlayd` owns the VM, so every frame
+crosses a process boundary. The guest's scanout buffer is shm that
+virglrenderer created and libkrun mapped; nothing outside `underlayd` can
+see it, and an IOSurface cannot be made over existing memory with public
+API.
+
+Options were: `underlayd` draws into a `CAMetalLayer` that the app hosts
+with `CALayerHost` (private API); `underlayd` blits each frame into an
+IOSurface the app shows; or the guest renders straight into IOSurface
+memory, which needs virglrenderer to allocate scanout-capable blobs from
+IOSurfaces. The second is public API throughout and costs one GPU blit:
+at 3024×1964 the whole present, blit and wait, holds the GPU worker
+about 0.7 ms. The app sets the IOSurface as a layer's contents, which
+WindowServer composites with no further copy, so the app does no
+rendering and no work per frame beyond the assignment.
+
+IOSurfaces travel as Mach ports, which a Unix socket cannot carry. The
+app checks in a Mach service (`bootstrap_check_in` on a per-process name)
+and passes its name to `underlayd`; surfaces are sent once per scanout
+mode, frames as small messages naming one of them. Control stays on the
+Unix socket. `underlayd` reuses a surface only when it is not the last one
+sent and `IOSurfaceIsInUse` reports nobody showing it, so neither side
+locks.
+
+Before this the spike's CPU path, a row copy in libkrun and another into
+a `CGImage`, cost `underlayd` 111% of one core at 120 fps; now 43–56%,
+nearly all of it the guest's own rendering.
+
+Revisit for the zero-copy path (scanout blobs allocated as IOSurfaces) if
+the blit shows up in the `frames` suite, and for pacing: the guest's flip
+is still completed when the blit is, not when the frame is on the panel.
