@@ -1,0 +1,39 @@
+From 54992b364a409412b0ea29d28a1f91dea86b2bcb Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 14:08:50 +0100
+Subject: [PATCH 10/10] devices: make the shutdown button a power button
+
+The gpio-keys button behind the shutdown eventfd sent KEY_RESTART, so a
+guest running systemd answered a request to shut down by rebooting, and
+the VMM exited with the reset exit code as though the guest had asked to
+restart. It now sends KEY_POWER, which systemd-logind and desktops treat
+as a request to power off.
+---
+ src/devices/src/fdt/aarch64.rs | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/devices/src/fdt/aarch64.rs b/src/devices/src/fdt/aarch64.rs
+index 4d4f41b..577d29e 100644
+--- a/src/devices/src/fdt/aarch64.rs
++++ b/src/devices/src/fdt/aarch64.rs
+@@ -27,8 +27,9 @@ const GPIO_PHANDLE: u32 = 4;
+ const ADDRESS_CELLS: u32 = 0x2;
+ const SIZE_CELLS: u32 = 0x2;
+ 
+-// System restart
+-const KEY_RESTART: u32 = 0x198;
++// The shutdown eventfd presses this key: a power button, which the guest
++// answers by powering off.
++const KEY_POWER: u32 = 116;
+ 
+ // As per kvm tool and
+ // https://www.kernel.org/doc/Documentation/devicetree/bindings/interrupt-controller/arm%2Cgic.txt
+@@ -407,7 +408,7 @@ fn create_gpio_node<T: DeviceInfoForFDT + Clone + Debug>(
+     fdt.property_u32("#address-cells", 1)?;
+     let gpio_keys_poweroff_node = fdt.begin_node("button@1")?;
+     fdt.property_string("label", "GPIO Key Poweroff")?;
+-    fdt.property_u32("linux,code", KEY_RESTART)?;
++    fdt.property_u32("linux,code", KEY_POWER)?;
+     let gpios = [GPIO_PHANDLE, 3, 0];
+     fdt.property_array_u32("gpios", &gpios)?;
+     fdt.end_node(gpio_keys_poweroff_node)?;

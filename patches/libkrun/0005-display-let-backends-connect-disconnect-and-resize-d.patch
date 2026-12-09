@@ -1,7 +1,7 @@
 From cc6285f22833b1fac2b29144913a2da99d7dac94 Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 10:32:10 +0100
-Subject: [PATCH 5/9] display: let backends connect, disconnect and resize
+Subject: [PATCH 05/10] display: let backends connect, disconnect and resize
  displays at run time
 
 Every display added with krun_add_display was reported to the guest as

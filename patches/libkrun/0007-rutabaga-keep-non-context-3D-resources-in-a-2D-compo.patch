@@ -1,8 +1,8 @@
 From 0e7de86057f74b22f434b80efddd8eabe4b3c7a6 Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 13:18:12 +0100
-Subject: [PATCH 7/9] rutabaga: keep non-context 3D resources in a 2D component
- without GL
+Subject: [PATCH 07/10] rutabaga: keep non-context 3D resources in a 2D
+ component without GL
 
 A guest offered VIRTIO_GPU_F_VIRGL creates its dumb buffers, the
 console's framebuffer among them, with RESOURCE_CREATE_3D and fills

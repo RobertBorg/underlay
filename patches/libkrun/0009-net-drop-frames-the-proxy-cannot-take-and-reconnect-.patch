@@ -1,7 +1,7 @@
 From 40430a7be93bde14708351bb28082e85828c1d81 Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 13:43:19 +0100
-Subject: [PATCH 9/9] net: drop frames the proxy cannot take, and reconnect
+Subject: [PATCH 09/10] net: drop frames the proxy cannot take, and reconnect
  when it returns
 
 When the network proxy behind a unixgram backend exited, sending failed

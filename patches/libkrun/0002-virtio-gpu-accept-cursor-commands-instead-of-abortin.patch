@@ -1,7 +1,7 @@
 From 949f673e1603dd2f0774261e6578f655aba6e030 Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 09:50:56 +0100
-Subject: [PATCH 2/9] virtio/gpu: accept cursor commands instead of aborting
+Subject: [PATCH 02/10] virtio/gpu: accept cursor commands instead of aborting
 
 UPDATE_CURSOR and MOVE_CURSOR panicked, which takes the whole VMM down as
 soon as a compositor sets a hardware cursor. Answer them with OK_NODATA
