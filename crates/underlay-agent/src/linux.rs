@@ -13,12 +13,13 @@ pub fn main() {
     if let Err(e) = std::thread::Builder::new().name("bus".into()).spawn(move || crate::bus::serve(rx)) {
         eprintln!("starting the bus thread: {e}");
     }
+    let mut supplies = crate::power::Supplies::default();
     let mut wait = Duration::from_secs(1);
     loop {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn, &bus) {
+                match serve(conn, &bus, &mut supplies) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -60,7 +61,7 @@ fn connect() -> Result<File> {
     Ok(File::from(fd))
 }
 
-fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>) -> Result<()> {
+fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>, supplies: &mut crate::power::Supplies) -> Result<()> {
     let mut out = Vec::new();
     Msg::Hello {
         version: agent::VERSION,
@@ -83,6 +84,7 @@ fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>) -> Result<()> {
             Msg::Notch(n) => {
                 let _ = bus.send(n);
             }
+            Msg::Power(p) => supplies.update(p),
             Msg::Hello { .. } => bail!("a second hello from the host"),
         }
     }

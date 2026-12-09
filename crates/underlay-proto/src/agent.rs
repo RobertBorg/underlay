@@ -10,7 +10,7 @@
 //! Messages share the control channel's header: `u32` payload length,
 //! `u16` kind, two reserved bytes; little-endian.
 
-use crate::{Error, HEADER_LEN, MAX_PAYLOAD, Notch};
+use crate::{Error, HEADER_LEN, MAX_PAYLOAD, Notch, Power};
 
 /// The vsock port the agent connects to on the host (CID 2).
 pub const PORT: u32 = 1100;
@@ -18,8 +18,9 @@ pub const PORT: u32 = 1100;
 /// Bumped whenever a message is added. Each side sends its own in its hello;
 /// the host answers with the lower of the two, and both then speak that
 /// version, so an older agent in an existing guest keeps working with a
-/// newer host (and the other way round). Version 2 added [`Msg::Notch`].
-pub const VERSION: u32 = 2;
+/// newer host (and the other way round). Version 2 added [`Msg::Notch`],
+/// version 3 [`Msg::Power`].
+pub const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Msg {
@@ -32,17 +33,22 @@ pub enum Msg {
     /// Host to guest: the notch of one scanout's screen (see [`Notch`]);
     /// sent on connecting and whenever it changes.
     Notch(Notch),
+    /// Host to guest: the Mac's mains and battery (see [`Power`]); sent on
+    /// connecting and whenever they change.
+    Power(Power),
 }
 
 const HELLO: u16 = 1;
 const POWER_OFF: u16 = 2;
 const SET_TIME: u16 = 3;
 const NOTCH: u16 = 4;
+const POWER: u16 = 5;
 
 impl Msg {
     /// Appends the encoded message to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         let notch;
+        let power;
         let (kind, payload): (u16, &[u8]) = match self {
             Msg::Hello { version } => (HELLO, &version.to_le_bytes()),
             Msg::PowerOff => (POWER_OFF, &[]),
@@ -50,6 +56,10 @@ impl Msg {
             Msg::Notch(n) => {
                 notch = n.to_bytes();
                 (NOTCH, &notch)
+            }
+            Msg::Power(p) => {
+                power = p.to_bytes();
+                (POWER, &power)
             }
         };
         out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -82,7 +92,8 @@ impl Msg {
                 unix_ns: u64::from_le_bytes(p.try_into().unwrap()),
             },
             (NOTCH, _) if Notch::from_bytes(p).is_some() => Msg::Notch(Notch::from_bytes(p).unwrap()),
-            (HELLO | POWER_OFF | SET_TIME | NOTCH, _) => return Err(Error::BadAgentPayload(kind)),
+            (POWER, _) if Power::from_bytes(p).is_some() => Msg::Power(Power::from_bytes(p).unwrap()),
+            (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER, _) => return Err(Error::BadAgentPayload(kind)),
             _ => return Err(Error::UnknownKind(kind)),
         };
         Ok((msg, HEADER_LEN + len))
@@ -101,6 +112,12 @@ mod tests {
             Msg::SetTime {
                 unix_ns: 1_796_822_000_123_456_789,
             },
+            Msg::Power(Power {
+                ac_online: true,
+                present: true,
+                capacity: 50,
+                ..Power::default()
+            }),
             Msg::Notch(Notch {
                 scanout: 0,
                 x: 1312,

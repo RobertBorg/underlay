@@ -37,7 +37,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 
 | Path | Contents | State |
 |---|---|---|
-| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, the notch on the system bus (`org.underlay.Host`), later Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock, notch |
+| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, the notch on the system bus (`org.underlay.Host`), the Mac's battery into `BAT0`, later Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock, notch, battery |
 | `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames`, `boot`, `gpu` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointers, touchpad, the guest's cursor |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel, agent channel |
@@ -163,6 +163,13 @@ emits `PropertiesChanged` when a screen changes, and a screen without a
 notch is left out. A bar can split around it, or a compositor reserve
 it, for example Hyprland's `monitor = Virtual-1, addreserved, 64, 0, 0, 0`
 to keep windows below it.
+
+The Mac's battery is the guest's: the app reads AppleSmartBattery on
+every power-source change and every 30 seconds, and the agent writes it
+into `AC` and `BAT0`, power supplies of the kernel's `underlay_power`
+module (kernel patch 0103), so UPower and any bar show the charge, the
+draw and the time left as on a Linux laptop. A Mac without a battery
+shows mains and no battery.
 
 The guest has no sleep of its own: when the Mac sleeps the guest simply
 stops, and the app sets its clock on wake. Suspending from inside the

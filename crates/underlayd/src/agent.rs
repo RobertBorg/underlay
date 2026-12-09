@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use underlay_proto::{Error, Notch};
+use underlay_proto::{Error, Notch, Power};
 use underlay_proto::agent::{self, Msg};
 
 pub struct Agent {
@@ -18,6 +18,8 @@ pub struct Agent {
     stream: Mutex<Option<UnixStream>>,
     /// The latest notch of each scanout, for an agent that connects later.
     notches: Mutex<BTreeMap<u32, Notch>>,
+    /// The Mac's latest power state, likewise.
+    power: Mutex<Option<Power>>,
     /// The version agreed with the connected agent.
     version: Mutex<u32>,
 }
@@ -34,6 +36,7 @@ impl Agent {
             path,
             stream: Mutex::new(None),
             notches: Mutex::new(BTreeMap::new()),
+            power: Mutex::new(None),
             version: Mutex::new(0),
         }));
         std::thread::Builder::new()
@@ -86,6 +89,10 @@ impl Agent {
         for n in notches.into_iter().filter(|_| version >= 2) {
             self.send(Msg::Notch(n));
         }
+        let power = *self.power.lock().unwrap();
+        if let Some(p) = power.filter(|_| version >= 3) {
+            self.send(Msg::Power(p));
+        }
         // Nothing comes from the agent after hello; reading only notices
         // that it went away.
         let gone = read_msg(&mut s, &mut buf);
@@ -122,6 +129,15 @@ impl Agent {
         self.notches.lock().unwrap().insert(n.scanout, n);
         if *self.version.lock().unwrap() >= 2 && self.send(Msg::Notch(n)) {
             log::info!("agent: scanout {} notch {}x{} at {},{}", n.scanout, n.width, n.height, n.x, n.y);
+        }
+    }
+
+    /// Tells the guest about the Mac's mains and battery, now and on
+    /// reconnecting.
+    pub fn power(&self, p: Power) {
+        *self.power.lock().unwrap() = Some(p);
+        if *self.version.lock().unwrap() >= 3 && self.send(Msg::Power(p)) {
+            log::debug!("agent: power {p:?}");
         }
     }
 

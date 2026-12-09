@@ -123,6 +123,7 @@ impl Control {
                     Frame::Displays(states) => displays.update(&states),
                     Frame::Wake => agent.set_time(),
                     Frame::Notch(n) => agent.notch(n),
+                    Frame::Power(p) => agent.power(p),
                     Frame::Stop => return Ok(()),
                 }
             }

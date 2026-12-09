@@ -20,7 +20,7 @@ pub mod agent;
 pub mod display;
 
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -63,6 +63,9 @@ pub enum Kind {
     /// [`Notch`]; sent with every display change. A zero height means the
     /// screen has none.
     Notch = 7,
+    /// App to VMM: the Mac's power supplies, a [`Power`]; sent when they
+    /// change.
+    Power = 8,
 }
 
 impl Kind {
@@ -75,6 +78,7 @@ impl Kind {
             5 => Kind::Displays,
             6 => Kind::Wake,
             7 => Kind::Notch,
+            8 => Kind::Power,
             _ => return None,
         })
     }
@@ -172,6 +176,100 @@ pub struct Notch {
 
 pub const NOTCH_LEN: usize = 20;
 
+/// The Mac's mains and battery, in the units of Linux's power_supply class,
+/// for the guest's `AC` and `BAT0` (see the agent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Power {
+    pub ac_online: bool,
+    /// False on a Mac without a battery; the rest is then meaningless.
+    pub present: bool,
+    pub status: BatteryStatus,
+    /// Percent, as macOS shows it.
+    pub capacity: u32,
+    pub energy_now_uwh: u32,
+    pub energy_full_uwh: u32,
+    /// Drawn or taken, whichever way it flows.
+    pub power_now_uw: u32,
+    pub voltage_now_uv: u32,
+    /// Zero when unknown.
+    pub time_to_empty_s: u32,
+    pub time_to_full_s: u32,
+}
+
+/// Linux's POWER_SUPPLY_STATUS_*, which is also what the guest writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum BatteryStatus {
+    #[default]
+    Unknown = 0,
+    Charging = 1,
+    Discharging = 2,
+    NotCharging = 3,
+    Full = 4,
+}
+
+impl BatteryStatus {
+    pub fn from_u32(v: u32) -> BatteryStatus {
+        match v {
+            1 => BatteryStatus::Charging,
+            2 => BatteryStatus::Discharging,
+            3 => BatteryStatus::NotCharging,
+            4 => BatteryStatus::Full,
+            _ => BatteryStatus::Unknown,
+        }
+    }
+
+    /// The text power_supply's sysfs takes.
+    pub fn as_sysfs(self) -> &'static str {
+        match self {
+            BatteryStatus::Unknown => "Unknown",
+            BatteryStatus::Charging => "Charging",
+            BatteryStatus::Discharging => "Discharging",
+            BatteryStatus::NotCharging => "Not charging",
+            BatteryStatus::Full => "Full",
+        }
+    }
+}
+
+pub const POWER_LEN: usize = 40;
+
+impl Power {
+    pub fn to_bytes(self) -> [u8; POWER_LEN] {
+        let mut b = [0; POWER_LEN];
+        let fields = [
+            self.ac_online as u32,
+            self.present as u32,
+            self.status as u32,
+            self.capacity,
+            self.energy_now_uwh,
+            self.energy_full_uwh,
+            self.power_now_uw,
+            self.voltage_now_uv,
+            self.time_to_empty_s,
+            self.time_to_full_s,
+        ];
+        for (i, v) in fields.into_iter().enumerate() {
+            b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Power> {
+        (b.len() == POWER_LEN).then(|| Power {
+            ac_online: u32_at(b, 0) != 0,
+            present: u32_at(b, 4) != 0,
+            status: BatteryStatus::from_u32(u32_at(b, 8)),
+            capacity: u32_at(b, 12).min(100),
+            energy_now_uwh: u32_at(b, 16),
+            energy_full_uwh: u32_at(b, 20),
+            power_now_uw: u32_at(b, 24),
+            voltage_now_uv: u32_at(b, 28),
+            time_to_empty_s: u32_at(b, 32),
+            time_to_full_s: u32_at(b, 36),
+        })
+    }
+}
+
 impl Notch {
     pub fn to_bytes(self) -> [u8; NOTCH_LEN] {
         let mut b = [0; NOTCH_LEN];
@@ -214,6 +312,7 @@ pub enum Frame {
     Displays(Vec<DisplayState>),
     Wake,
     Notch(Notch),
+    Power(Power),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -261,6 +360,7 @@ impl Frame {
             Frame::Displays(_) => Kind::Displays,
             Frame::Wake => Kind::Wake,
             Frame::Notch(_) => Kind::Notch,
+            Frame::Power(_) => Kind::Power,
         }
     }
 
@@ -297,6 +397,7 @@ impl Frame {
             }
             Frame::Stop | Frame::Wake => {}
             Frame::Notch(n) => out.extend_from_slice(&n.to_bytes()),
+            Frame::Power(p) => out.extend_from_slice(&p.to_bytes()),
             Frame::Displays(states) => {
                 for d in states {
                     for v in [d.scanout, d.enabled as u32, d.width, d.height, d.refresh_hz] {
@@ -402,6 +503,7 @@ impl Frame {
                 Frame::Wake
             }
             Kind::Notch => Frame::Notch(Notch::from_bytes(p).ok_or(bad)?),
+            Kind::Power => Frame::Power(Power::from_bytes(p).ok_or(bad)?),
         };
         Ok((frame, HEADER_LEN + len))
     }
@@ -419,6 +521,22 @@ mod tests {
         assert_eq!(g, f);
         assert_eq!(n, buf.len() - 2);
         assert_eq!(Frame::decode(&buf[..n - 1]), Err(Error::Short));
+    }
+
+    #[test]
+    fn power_round_trips() {
+        roundtrip(Frame::Power(Power {
+            ac_online: false,
+            present: true,
+            status: BatteryStatus::Discharging,
+            capacity: 94,
+            energy_now_uwh: 60_470_000,
+            energy_full_uwh: 67_630_000,
+            power_now_uw: 16_710_000,
+            voltage_now_uv: 12_517_000,
+            time_to_empty_s: 24_180,
+            time_to_full_s: 0,
+        }));
     }
 
     #[test]

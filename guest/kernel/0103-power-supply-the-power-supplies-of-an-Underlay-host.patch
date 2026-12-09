@@ -1,0 +1,291 @@
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 16:50:00 +0100
+Subject: [PATCH] power: supply: the power supplies of an Underlay host
+
+A virtual machine has no battery, but the desktop of a Linux guest on a
+Mac wants to show the Mac's. underlay_power registers a mains supply,
+AC, and a battery, BAT0, whose online, present, status, capacity,
+energy, power, voltage and times are writable by root through the usual
+power_supply sysfs files; the guest agent writes them from the host.
+Every write raises the change uevent UPower listens for. Until written,
+the battery reads as absent and the mains as online.
+
+---
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -86,6 +86,13 @@
+ 	help
+ 	  This driver is used for testing. It's safe to say M here.
+ 
++config UNDERLAY_POWER
++	tristate "Power supplies of an Underlay host"
++	help
++	  A mains supply and a battery whose state the Underlay guest agent
++	  writes through sysfs, so a Linux guest on a Mac shows the Mac's
++	  battery. Say M if this kernel runs under Underlay.
++
+ config BATTERY_88PM860X
+ 	tristate "Marvell 88PM860x battery driver"
+ 	depends on MFD_88PM860X
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -18,6 +18,7 @@
+ obj-$(CONFIG_WM831X_POWER)	+= wm831x_power.o
+ obj-$(CONFIG_WM8350_POWER)	+= wm8350_power.o
+ obj-$(CONFIG_TEST_POWER)	+= test_power.o
++obj-$(CONFIG_UNDERLAY_POWER)	+= underlay_power.o
+ 
+ obj-$(CONFIG_BATTERY_88PM860X)	+= 88pm860x_battery.o
+ obj-$(CONFIG_CHARGER_ADP5061)	+= adp5061.o
+--- a/drivers/power/supply/underlay_power.c
++++ b/drivers/power/supply/underlay_power.c
+@@ -0,0 +1,249 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The host's power supplies, for a Linux guest of Underlay on a Mac.
++ *
++ * A virtual machine has no battery of its own, but its desktop wants to show
++ * the Mac's: the charge, whether it is charging, the time left. This module
++ * registers a mains supply "AC" and a battery "BAT0" whose state is written
++ * by the guest agent, as root, through the usual power_supply sysfs files:
++ *
++ *   echo 1           > /sys/class/power_supply/AC/online
++ *   echo 1           > /sys/class/power_supply/BAT0/present
++ *   echo 87          > /sys/class/power_supply/BAT0/capacity
++ *   echo Discharging > /sys/class/power_supply/BAT0/status
++ *   echo 12600       > /sys/class/power_supply/BAT0/time_to_empty_now
++ *   echo 60100000    > /sys/class/power_supply/BAT0/energy_now      (uWh)
++ *   echo 69600000    > /sys/class/power_supply/BAT0/energy_full     (uWh)
++ *   echo 9800000     > /sys/class/power_supply/BAT0/power_now       (uW)
++ *   echo 12400000    > /sys/class/power_supply/BAT0/voltage_now     (uV)
++ *
++ * UPower works out the time left from energy and power; the times are for
++ * whatever reads them directly.
++ * Every write raises the change uevent that UPower and others listen for.
++ * Until the agent writes, the battery reads as absent and the mains as
++ * online.
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/power_supply.h>
++
++static int ac_online = 1;
++static int bat_present;
++static int bat_status = POWER_SUPPLY_STATUS_UNKNOWN;
++static int bat_capacity = 100;
++static int bat_time_to_empty;
++static int bat_time_to_full;
++static int bat_energy_now;
++static int bat_energy_full;
++static int bat_power_now;
++static int bat_voltage_now;
++
++static struct power_supply *ac, *bat;
++
++static enum power_supply_property ac_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++};
++
++static enum power_supply_property bat_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW,
++	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
++	POWER_SUPPLY_PROP_ENERGY_NOW,
++	POWER_SUPPLY_PROP_ENERGY_FULL,
++	POWER_SUPPLY_PROP_POWER_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_SCOPE,
++	POWER_SUPPLY_PROP_MODEL_NAME,
++	POWER_SUPPLY_PROP_MANUFACTURER,
++};
++
++static int ac_get(struct power_supply *psy, enum power_supply_property psp,
++		  union power_supply_propval *val)
++{
++	if (psp != POWER_SUPPLY_PROP_ONLINE)
++		return -EINVAL;
++	val->intval = READ_ONCE(ac_online);
++	return 0;
++}
++
++static int bat_get(struct power_supply *psy, enum power_supply_property psp,
++		   union power_supply_propval *val)
++{
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = READ_ONCE(bat_status);
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = READ_ONCE(bat_present);
++		break;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LIPO;
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		val->intval = READ_ONCE(bat_capacity);
++		break;
++	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW:
++		val->intval = READ_ONCE(bat_time_to_empty);
++		break;
++	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
++		val->intval = READ_ONCE(bat_time_to_full);
++		break;
++	case POWER_SUPPLY_PROP_ENERGY_NOW:
++		val->intval = READ_ONCE(bat_energy_now);
++		break;
++	case POWER_SUPPLY_PROP_ENERGY_FULL:
++		val->intval = READ_ONCE(bat_energy_full);
++		break;
++	case POWER_SUPPLY_PROP_POWER_NOW:
++		val->intval = READ_ONCE(bat_power_now);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		val->intval = READ_ONCE(bat_voltage_now);
++		break;
++	case POWER_SUPPLY_PROP_SCOPE:
++		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
++		break;
++	case POWER_SUPPLY_PROP_MODEL_NAME:
++		val->strval = "Mac battery";
++		break;
++	case POWER_SUPPLY_PROP_MANUFACTURER:
++		val->strval = "Apple";
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int ac_set(struct power_supply *psy, enum power_supply_property psp,
++		  const union power_supply_propval *val)
++{
++	if (psp != POWER_SUPPLY_PROP_ONLINE)
++		return -EINVAL;
++	WRITE_ONCE(ac_online, !!val->intval);
++	power_supply_changed(psy);
++	return 0;
++}
++
++static int bat_set(struct power_supply *psy, enum power_supply_property psp,
++		   const union power_supply_propval *val)
++{
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		if (val->intval < POWER_SUPPLY_STATUS_UNKNOWN ||
++		    val->intval > POWER_SUPPLY_STATUS_FULL)
++			return -EINVAL;
++		WRITE_ONCE(bat_status, val->intval);
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		WRITE_ONCE(bat_present, !!val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		if (val->intval < 0 || val->intval > 100)
++			return -EINVAL;
++		WRITE_ONCE(bat_capacity, val->intval);
++		break;
++	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW:
++		WRITE_ONCE(bat_time_to_empty, max(val->intval, 0));
++		break;
++	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
++		WRITE_ONCE(bat_time_to_full, max(val->intval, 0));
++		break;
++	case POWER_SUPPLY_PROP_ENERGY_NOW:
++		WRITE_ONCE(bat_energy_now, max(val->intval, 0));
++		break;
++	case POWER_SUPPLY_PROP_ENERGY_FULL:
++		WRITE_ONCE(bat_energy_full, max(val->intval, 0));
++		break;
++	case POWER_SUPPLY_PROP_POWER_NOW:
++		WRITE_ONCE(bat_power_now, max(val->intval, 0));
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		WRITE_ONCE(bat_voltage_now, max(val->intval, 0));
++		break;
++	default:
++		return -EINVAL;
++	}
++	power_supply_changed(psy);
++	return 0;
++}
++
++static int ac_writeable(struct power_supply *psy, enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_ONLINE;
++}
++
++static int bat_writeable(struct power_supply *psy, enum power_supply_property psp)
++{
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++	case POWER_SUPPLY_PROP_PRESENT:
++	case POWER_SUPPLY_PROP_CAPACITY:
++	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW:
++	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
++	case POWER_SUPPLY_PROP_ENERGY_NOW:
++	case POWER_SUPPLY_PROP_ENERGY_FULL:
++	case POWER_SUPPLY_PROP_POWER_NOW:
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		return 1;
++	default:
++		return 0;
++	}
++}
++
++static const struct power_supply_desc ac_desc = {
++	.name = "AC",
++	.type = POWER_SUPPLY_TYPE_MAINS,
++	.properties = ac_props,
++	.num_properties = ARRAY_SIZE(ac_props),
++	.get_property = ac_get,
++	.set_property = ac_set,
++	.property_is_writeable = ac_writeable,
++};
++
++static const struct power_supply_desc bat_desc = {
++	.name = "BAT0",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = bat_props,
++	.num_properties = ARRAY_SIZE(bat_props),
++	.get_property = bat_get,
++	.set_property = bat_set,
++	.property_is_writeable = bat_writeable,
++};
++
++static char *ac_supplies[] = { "BAT0" };
++
++static int __init underlay_power_init(void)
++{
++	struct power_supply_config ac_cfg = {
++		.supplied_to = ac_supplies,
++		.num_supplicants = ARRAY_SIZE(ac_supplies),
++	};
++	struct power_supply_config bat_cfg = {};
++
++	ac = power_supply_register(NULL, &ac_desc, &ac_cfg);
++	if (IS_ERR(ac))
++		return PTR_ERR(ac);
++	bat = power_supply_register(NULL, &bat_desc, &bat_cfg);
++	if (IS_ERR(bat)) {
++		power_supply_unregister(ac);
++		return PTR_ERR(bat);
++	}
++	return 0;
++}
++
++static void __exit underlay_power_exit(void)
++{
++	power_supply_unregister(bat);
++	power_supply_unregister(ac);
++}
++
++module_init(underlay_power_init);
++module_exit(underlay_power_exit);
++
++MODULE_DESCRIPTION("The Mac's power supplies, for a guest of Underlay");
++MODULE_LICENSE("GPL");

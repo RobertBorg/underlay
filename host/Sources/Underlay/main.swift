@@ -60,6 +60,8 @@ final class App: NSObject, NSApplicationDelegate {
     var stopping = false
     var accessWatch: Timer?
     var keyTap: KeyTap?
+    /// The Mac's battery, for the guest's.
+    lazy var power = PowerSource { [weak self] s in self?.control?.send(Proto.power(s)) }
     var control: Control!
     /// The trackpad's surface, which the guest's touchpad is made to match.
     let trackpadSize = TrackpadSurface.size()
@@ -123,6 +125,7 @@ final class App: NSObject, NSApplicationDelegate {
                                                           object: nil, queue: .main) { [weak self] _ in
             self?.control.send(Proto.wake())
         }
+        power.start()
         if KeyTap.allowed() {
             startKeyTap()
         } else {
@@ -170,7 +173,10 @@ final class App: NSObject, NSApplicationDelegate {
             fail("\(error.localizedDescription)")
         }
         // underlayd's exit, not the socket closing, ends or restarts a boot.
-        control.serve(onOpen: { [weak self] in self?.sendNotches() }) {}
+        control.serve(onOpen: { [weak self] in
+            self?.sendNotches()
+            self?.power.resend()
+        }) {}
 
         let screens = Screens.current()
         var args: [String] = []
