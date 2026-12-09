@@ -102,3 +102,46 @@ logind is told to ignore it when docked.
 Revisit if hot-plug in the virtio-gpu path costs enough to hold back M1;
 then the external monitor goes first.
 
+
+## 6. GPU: Venus on KosmicKrisp through upstream virglrenderer, GL through Zink, LINEAR dma-bufs
+
+*2026-12-09*
+
+The guest needs Vulkan, GL for the compositor and most clients, and
+dma-buf to share buffers between clients, the compositor and the display.
+On the host, both Vulkan drivers (MoltenVK 1.4.2 and KosmicKrisp from
+Mesa 26.3.1) run Venus, and neither has fd or dma-buf external memory,
+DRM format modifiers or transform feedback. Both have
+`VK_EXT_external_memory_host`.
+
+The renderer could be slp's virglrenderer fork, which libkrun 1.19 was
+written against, or upstream `main`. The fork caps the guest at a Vulkan
+1.3 device without `VK_KHR_maintenance5`, which Zink requires. Upstream
+gives Vulkan 1.4 and already backs host-visible memory with shm imported
+as host memory, which is the memory the VMM can map into the guest and,
+later, wrap as a Metal buffer. Upstream it is, with the render server in
+thread mode so it stays one process.
+
+dma-buf is emulated on top of that shm: the renderer advertises the fd,
+dma-buf, foreign-queue and modifier extensions to the guest and keeps
+them from the host driver, with `DRM_FORMAT_MOD_LINEAR` as the only
+modifier. Linear is also what the host needs to show a guest buffer
+without a copy. KosmicKrisp refuses color attachments on linear images
+because it implements input attachments with array views, which Metal
+does not allow on linear textures; it is patched to allow color
+attachments and refuse input attachments instead, and the renderer drops
+input attachment usage from modifier images.
+
+GL is Zink on Venus. Without transform feedback Mesa caps it at GL 2.1
+and GLES 2.0, which Hyprland cannot run on; the guest sets Mesa's version
+overrides (GL 4.6, GLES 3.2) until KosmicKrisp has transform feedback.
+Software rendering is not a fallback anywhere.
+
+With this, Hyprland 0.57 runs at 2560×1440 on Zink/Venus/KosmicKrisp,
+a GLES client draws at 120 frames a second through the current CPU-copy
+display path, and the VMM sits at about 2% of one core with the desktop
+idle (`top`, unofficial).
+
+Revisit if KosmicKrisp gains real dma-buf or modifier support, if a
+client needs input attachments on shared buffers, or if the version
+override breaks an application that relies on transform feedback.
