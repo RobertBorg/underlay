@@ -83,6 +83,10 @@ final class App: NSObject, NSApplicationDelegate {
         vm = p
 
         NSApp.setActivationPolicy(.regular)
+        if !options.windowed {
+            // Nothing of macOS shows while the guest is in front.
+            NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+        }
         NSApp.activate()
         syncScreens(initial: true)
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
@@ -132,7 +136,7 @@ final class App: NSObject, NSApplicationDelegate {
                         changes.append(state(slot, mode, on: true))
                     }
                 } else if modes[slot] != mode {
-                    windows[slot]!.setFrame(screen.frame, display: true)
+                    windows[slot]!.cover(screen)
                     changes.append(state(slot, mode, on: true))
                 }
                 modes[slot] = mode
@@ -156,11 +160,10 @@ final class App: NSObject, NSApplicationDelegate {
         let input = InputTranslator(scanout: slot) { [weak self] device, events in
             self?.control.send(Proto.input(device, events))
         }
-        let win = ScreenWindow(screen: screen, input: input)
+        let win = ScreenWindow(screen: screen, input: input, covering: !options.windowed)
         display.setLayer(win.view.layer!, for: UInt32(slot))
         windows[slot] = win
         win.makeKeyAndOrderFront(nil)
-        if !options.windowed { win.toggleFullScreen(nil) }
     }
 
     func close(_ slot: Int) {

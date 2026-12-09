@@ -59,26 +59,36 @@ final class ScreenView: NSView {
 final class ScreenWindow: NSWindow, NSWindowDelegate {
     let view: ScreenView
 
-    init(screen: NSScreen, input: InputTranslator) {
+    /// Covering windows take the whole panel, the rows beside the notch
+    /// included; macOS's own full screen stops below the notch. They sit
+    /// above the menu bar, which the app hides while it is active.
+    init(screen: NSScreen, input: InputTranslator, covering: Bool) {
         view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input)
-        super.init(contentRect: screen.frame, styleMask: [.titled, .resizable, .fullSizeContentView],
+        super.init(contentRect: screen.frame,
+                   styleMask: covering ? [.borderless] : [.titled, .resizable, .closable, .miniaturizable],
                    backing: .buffered, defer: false)
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
         isReleasedWhenClosed = false
-        collectionBehavior = [.fullScreenPrimary]
         acceptsMouseMovedEvents = true
         backgroundColor = .black
         contentView = view
         delegate = self
-        setFrame(screen.frame, display: false)
+        if covering {
+            level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+            collectionBehavior = [.fullScreenNone, .ignoresCycle, .stationary]
+            hasShadow = false
+            cover(screen)
+        }
+    }
+
+    func cover(_ screen: NSScreen) {
+        setFrame(screen.frame, display: true)
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
-        // The menu bar must not slide down at the top edge.
-        [.fullScreen, .hideDock, .hideMenuBar]
+    // Borderless windows are otherwise kept below the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        styleMask.contains(.titled) ? super.constrainFrameRect(frameRect, to: screen) : frameRect
     }
 }
