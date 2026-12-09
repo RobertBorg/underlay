@@ -60,6 +60,7 @@ without it `hv_vm_map` fails.
 | Patch | What | Upstream |
 |---|---|---|
 | `0101-drm-virtio-let-the-host-pace-page-flips` | `virtio_gpu.host_vblank=1`: fence each flush of a blob primary plane and send the page flip event when the host signals that fence, instead of on the DRM vblank timer. With libkrun's `PRESENT_FENCE` and the app's display link, the compositor draws just after the Mac's vsync | not yet offered; upstream would want a feature bit, not a parameter |
+| `0102-drm-virtio-offer-the-cursor-plane-to-every-compositor` | `virtio_gpu.cursor_hotspot=0`: leave out `DRIVER_CURSOR_HOTSPOT`, so the cursor plane is offered to atomic compositors that never set `DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT` (aquamarine) and is placed by its top left, as on hardware. The app draws the cursor there | not offered: right for a host that follows the guest's cursor, wrong for one that follows its own pointer |
 
 ## Guest environment
 

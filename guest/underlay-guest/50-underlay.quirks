@@ -1,0 +1,13 @@
+# libinput: Underlay's input devices, for whichever desktop is installed.
+
+# The Mac's trackpad, passed through raw. Apple's defaults: clicking with
+# two fingers is a right click, with three a middle one.
+[Underlay Touchpad]
+MatchName=Underlay Touchpad
+MatchUdevType=touchpad
+ModelAppleTouchpad=1
+
+# The Mac's keyboard is built in, so typing pauses the touchpad.
+[Underlay Keyboard]
+MatchName=Underlay Keyboard
+AttrKeyboardIntegration=internal

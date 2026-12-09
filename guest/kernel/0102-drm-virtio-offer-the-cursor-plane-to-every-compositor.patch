@@ -1,0 +1,53 @@
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 15:30:00 +0100
+Subject: [PATCH] drm/virtio: offer the cursor plane to every compositor
+
+DRM hides a virtualized driver's cursor plane from atomic clients that
+have not set DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT, since a host that
+draws the cursor at its own pointer needs the hotspot. Compositors that
+do not set it (aquamarine, under Hyprland) then draw the cursor into
+every frame.
+
+With the virtio_gpu.cursor_hotspot parameter cleared, the driver leaves
+out DRIVER_CURSOR_HOTSPOT: the cursor plane is an ordinary one, placed
+by its top left corner as on real hardware, for a host that draws the
+cursor where the guest puts it. Set by default, as before.
+---
+ drivers/gpu/drm/virtio/virtgpu_drv.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.c b/drivers/gpu/drm/virtio/virtgpu_drv.c
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.c
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.c
+@@ -52,6 +52,14 @@
+ MODULE_PARM_DESC(modeset, "Disable/Enable modesetting");
+ module_param_named(modeset, virtio_gpu_modeset, int, 0400);
+ 
++static bool virtio_gpu_cursor_hotspot = true;
++
++MODULE_PARM_DESC(cursor_hotspot,
++		 "Offer the cursor plane only to clients that set its hotspot (default: true)");
++module_param_named(cursor_hotspot, virtio_gpu_cursor_hotspot, bool, 0444);
++
++static struct drm_driver driver_without_hotspot;
++
+ static int virtio_gpu_pci_quirk(struct drm_device *dev)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(dev->dev);
+@@ -88,7 +96,13 @@
+ 	 * is actual GPU device we want to use it for the DRM's device in
+ 	 * order to benefit from using generic DRM APIs.
+ 	 */
+-	dev = drm_dev_alloc(&driver, vdev->dev.parent);
++	if (virtio_gpu_cursor_hotspot) {
++		dev = drm_dev_alloc(&driver, vdev->dev.parent);
++	} else {
++		driver_without_hotspot = driver;
++		driver_without_hotspot.driver_features &= ~DRIVER_CURSOR_HOTSPOT;
++		dev = drm_dev_alloc(&driver_without_hotspot, vdev->dev.parent);
++	}
+ 	if (IS_ERR(dev))
+ 		return PTR_ERR(dev);
+ 	vdev->priv = dev;
+-- 
+2.47.0

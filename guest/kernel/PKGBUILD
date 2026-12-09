@@ -9,7 +9,7 @@ _srcname=linux-7.3
 _kernelname=${pkgbase#linux}
 _desc="Underlay guest (Arch Linux ARM linux-aarch64 with virtio changes)"
 pkgver=7.3.8
-pkgrel=3
+pkgrel=4
 arch=('aarch64')
 url="http://www.kernel.org/"
 license=('GPL-2.0-only')
@@ -23,6 +23,7 @@ source=("https://www.kernel.org/pub/linux/kernel/v7.x/${_srcname}.tar.xz"
         '0004-serial-amba-pl011-add-arm-pl011-axi-binding-for-RP1.patch'
         '0005-arm64-dts-rpi5-add-RP1-UART0-GPIO14-15-console.patch'
         '0101-drm-virtio-let-the-host-pace-page-flips.patch'
+        '0102-drm-virtio-offer-the-cursor-plane-to-every-compositor.patch'
         'config'
         'underlay.config'
         'linux.preset')
@@ -34,6 +35,7 @@ sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953'
             'ca9adf0aed11a8b2372998477cc9e91ea3564cef7066d6ddc4fd0007dbe5d4e5'
             '9884639546f2d7612518ba8e4d0b01ca2c5f919370059f2c71542a7adc031901'
             'df90ec11670475e85f9690c8e432097dedeb5df7997cd780414ffc3ac3c1e02a'
+            '3fbe17bc769b38af54e21ffdc1c6730fa4da704dc1666bf01fbf5f814fc57aae'
             'ab18532b33f0d93b1b2ee2a9eaa97406eb06b3bf9c226a015808489f329d3897'
             '860fb16b1de60832687df789b7b994391ca1ed641f64991f9f93f0083f0a38c7'
             '73fdca55e375b3f44831b010242a0c28dd389d8085c06abb4b5d75b2ed4c2372')
@@ -59,6 +61,7 @@ prepare() {
 
   # Underlay patches
   git apply ../0101-drm-virtio-let-the-host-pace-page-flips.patch
+  git apply ../0102-drm-virtio-offer-the-cursor-plane-to-every-compositor.patch
 
   cat "${srcdir}/config" > ./.config
   scripts/kconfig/merge_config.sh -m .config "${srcdir}/underlay.config"
