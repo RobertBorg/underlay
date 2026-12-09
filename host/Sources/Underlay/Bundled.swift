@@ -75,12 +75,12 @@ enum Bundled {
         }
     }
 
-    /// Starts gvproxy on a datagram socket in a private directory. No port
-    /// forwards unless asked for: nothing on the Mac reaches into the guest.
     /// Starts gvproxy listening at `net.sock` in a directory of the app's
     /// own. The same path each time, so a restarted gvproxy is found by the
-    /// VM's network device again.
+    /// VM's network device again. No port forwards unless asked for: nothing
+    /// on the Mac reaches into the guest.
     static func startNetwork() throws -> (Process, URL) {
+        sweepStale()
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("underlay-\(getpid())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -89,7 +89,8 @@ enum Bundled {
         let p = Process()
         p.executableURL = gvproxy
         let ssh = ProcessInfo.processInfo.environment["UNDERLAY_SSH_PORT"] ?? "-1"
-        p.arguments = ["-listen-vfkit", "unixgram://\(sock.path)", "-ssh-port", ssh]
+        p.arguments = ["-listen-vfkit", "unixgram://\(sock.path)", "-ssh-port", ssh,
+                       "-pid-file", dir.appendingPathComponent("gvproxy.pid").path]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try p.run()
@@ -102,6 +103,32 @@ enum Bundled {
                           userInfo: [NSLocalizedDescriptionKey: "gvproxy did not start"])
         }
         return (p, sock)
+    }
+
+    /// Cleans up after app processes that ended without doing so (killed,
+    /// or crashed): stops their gvproxy and removes their sockets. underlayd
+    /// stops by itself when the app goes away; gvproxy does not.
+    static func sweepStale() {
+        let tmp = NSTemporaryDirectory()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: tmp) else { return }
+        for name in names where name.hasPrefix("underlay-") {
+            let rest = name.dropFirst("underlay-".count)
+            guard let pid = Int32(rest.prefix { $0.isNumber }), pid != getpid(),
+                  kill(pid, 0) != 0, errno == ESRCH else { continue }
+            let path = (tmp as NSString).appendingPathComponent(name)
+            let pidFile = (path as NSString).appendingPathComponent("gvproxy.pid")
+            if let text = try? String(contentsOfFile: pidFile, encoding: .utf8),
+               let gv = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), isGvproxy(gv) {
+                kill(gv, SIGTERM)
+            }
+            try? FileManager.default.removeItem(atPath: path)
+        }
+    }
+
+    private static func isGvproxy(_ pid: Int32) -> Bool {
+        var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return false }
+        return (String(cString: buf) as NSString).lastPathComponent == "gvproxy"
     }
 
     static func underlaydArguments(net: URL) -> [String] {

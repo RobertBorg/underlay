@@ -109,6 +109,28 @@ fn cstr(p: &Path) -> Result<CString> {
     Ok(CString::new(p.as_os_str().as_bytes())?)
 }
 
+/// Takes an exclusive lock on the disk image for as long as the process
+/// lives, so a second VM cannot boot the same disk and corrupt it. libkrun
+/// opens the image itself; the lock is on a descriptor of our own, which
+/// is never closed.
+fn lock_disk(path: &Path) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    // SAFETY: flock on a descriptor we own.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            bail!("{} is in use by another VM", path.display());
+        }
+        return Err(e).with_context(|| format!("locking {}", path.display()));
+    }
+    std::mem::forget(file);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
@@ -190,6 +212,7 @@ fn main() -> Result<()> {
     }
     let inputs = input::add(ctx, args.displays.len() as u8)?;
 
+    lock_disk(&args.disk)?;
     let disk = cstr(&args.disk)?;
     unsafe {
         k(
