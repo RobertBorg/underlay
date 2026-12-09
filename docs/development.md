@@ -123,10 +123,10 @@ Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
 An ad hoc signed build is a new app to macOS each time, so the permission
 has to be given again after rebuilding.
 
-Quitting presses the guest's power button and waits up to 15 seconds for
-it to power off before stopping the VM. underlay-guest has logind power
-off on the key even when a program holds a shutdown inhibitor; a desktop
-that takes the key over itself should be set to power off on it.
+Quitting asks the guest's agent to power off, or, in a guest without the
+agent, presses its power button, and waits up to 15 seconds for it before
+stopping the VM. The agent powers off whatever holds the power key or a
+shutdown inhibitor.
 
 ## The harness
 
