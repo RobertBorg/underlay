@@ -1,6 +1,6 @@
 //! The `boot` suite: how long from starting the app to the guest's login
 //! prompt, and where that time goes. Each run starts the command, follows
-//! the guest's serial console for three milestones, then asks the app to
+//! the guest's serial console for four milestones, then asks the app to
 //! shut the guest down (SIGTERM) and waits for it to exit before the next.
 //!
 //! - kernel: the kernel's first line ("Booting Linux"), when the kernel is
@@ -8,7 +8,12 @@
 //!   the boot loader.
 //! - userspace: systemd's first word on the console, in the initramfs (its
 //!   boot context escape sequence, or its banner).
-//! - login: the first login prompt from getty.
+//! - getty: systemd starting getty on the serial console (the context escape
+//!   sequence it writes first). The gettys on the virtual consoles start
+//!   with it, so this is when the screen shows a login prompt.
+//! - login: the serial console's own login prompt, which agetty prints a
+//!   second after it starts: on a line that is not a virtual console it
+//!   waits that long for a modem to settle.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -46,6 +51,7 @@ pub struct Result_ {
     pub runs: Vec<Run>,
     pub kernel_s: Summary,
     pub userspace_s: Summary,
+    pub getty_s: Summary,
     pub login_s: Summary,
     pub checks: Vec<Check>,
 }
@@ -55,17 +61,19 @@ pub struct Run {
     /// Seconds from starting the command; missing if never seen.
     pub kernel_s: Option<f64>,
     pub userspace_s: Option<f64>,
+    pub getty_s: Option<f64>,
     pub login_s: Option<f64>,
     /// Seconds from SIGTERM to the command exiting.
     pub shutdown_s: Option<f64>,
 }
 
-const MARKERS: [(&str, usize); 5] = [
+const MARKERS: [(&str, usize); 6] = [
     ("Booting Linux", 0),
     ("comm=systemd;type=boot", 1),
     ("Welcome to ", 1),
     ("systemd[1]: ", 1),
-    (" login: ", 2),
+    ("comm=(agetty)", 2),
+    (" login: ", 3),
 ];
 
 pub fn run(o: Options) -> Result<Result_> {
@@ -74,10 +82,11 @@ pub fn run(o: Options) -> Result<Result_> {
     for i in 0..o.runs {
         let r = one(&o).with_context(|| format!("run {}", i + 1))?;
         println!(
-            "  run {}: kernel {}  userspace {}  login {}  shutdown {}",
+            "  run {}: kernel {}  userspace {}  getty {}  login {}  shutdown {}",
             i + 1,
             fmt(r.kernel_s),
             fmt(r.userspace_s),
+            fmt(r.getty_s),
             fmt(r.login_s),
             fmt(r.shutdown_s)
         );
@@ -94,13 +103,14 @@ pub fn run(o: Options) -> Result<Result_> {
     }];
     Ok(Result_ {
         suite: "boot",
-        schema: 1,
+        schema: 2,
         label: o.label.clone(),
         meta,
         command: o.command.clone(),
         official: o.runs >= 3,
         kernel_s: summarize(&col(|r| r.kernel_s)),
         userspace_s: summarize(&col(|r| r.userspace_s)),
+        getty_s: summarize(&col(|r| r.getty_s)),
         login_s: summarize(&login),
         runs,
         checks,
@@ -139,6 +149,7 @@ fn one(o: &Options) -> Result<Run> {
                 let field = match slot {
                     0 => &mut run.kernel_s,
                     1 => &mut run.userspace_s,
+                    2 => &mut run.getty_s,
                     _ => &mut run.login_s,
                 };
                 if field.is_none() && seen.contains(marker) {

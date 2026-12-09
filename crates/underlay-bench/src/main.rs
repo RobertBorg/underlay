@@ -195,6 +195,7 @@ fn main() -> Result<()> {
             for (name, s) in [
                 ("kernel", &result.kernel_s),
                 ("userspace", &result.userspace_s),
+                ("getty", &result.getty_s),
                 ("login", &result.login_s),
             ] {
                 if s.n > 0 {
