@@ -110,26 +110,38 @@ for d in EFI/BOOT/BOOTAA64.EFI EFI/systemd/systemd-bootaa64.efi; do
     cp /mnt/usr/lib/systemd/boot/efi/systemd-bootaa64.efi "/mnt/boot/$d"
 done
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
+ROOT_PARTUUID=$(blkid -s PARTUUID -o value "$ROOT")
 mkdir -p /mnt/boot/loader/entries
 cat > /mnt/boot/loader/loader.conf <<CONF
 default arch.conf
 timeout 0
 editor no
 CONF
+# No initramfs: virtio-blk and ext4 are built into the kernel, so it mounts
+# the root itself (read-only, for systemd to check and remount), and the
+# initramfs stage, over a second of it waiting out systemd's mount rate
+# limit, is skipped. The entry with the initramfs stays for recovery
+# (bootctl set-oneshot arch-initramfs.conf).
+#
 # TERM=dumb is for PID 1 only (gettys set their own): otherwise systemd asks
 # the console for its size and name with escape sequences, and the serial
-# console, a log file on the Mac, never answers. Each wait cost a second, in
-# the initramfs and again on the root.
+# console, a log file on the Mac, never answers. Each wait cost a second.
 cat > /mnt/boot/loader/entries/arch.conf <<CONF
 title   Arch Linux ARM
 linux   /Image
+options root=PARTUUID=$ROOT_PARTUUID ro rootwait console=hvc0 quiet TERM=dumb
+CONF
+cat > /mnt/boot/loader/entries/arch-initramfs.conf <<CONF
+title   Arch Linux ARM (initramfs)
+linux   /Image
 initrd  /initramfs-linux.img
-options root=UUID=$ROOT_UUID rw console=hvc0 quiet TERM=dumb
+options root=UUID=$ROOT_UUID rw console=hvc0 TERM=dumb
 CONF
 ESP_UUID=$(blkid -s UUID -o value "$ESP")
+# underlay-esp.service mounts /boot early; see there for why not a mount unit.
 cat > /mnt/etc/fstab <<CONF
 UUID=$ROOT_UUID / ext4 rw,relatime,x-systemd.growfs 0 1
-UUID=$ESP_UUID /boot vfat rw,relatime,fmask=0077,dmask=0077 0 2
+UUID=$ESP_UUID /boot vfat rw,relatime,fmask=0077,dmask=0077,noauto 0 2
 CONF
 
 log "system"

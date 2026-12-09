@@ -1,11 +1,21 @@
 # The console's 8x16 font is unreadably small on a Retina panel.
-post_install() {
+set_font() {
     if ! grep -q '^FONT=' /etc/vconsole.conf 2>/dev/null; then
         echo 'FONT=ter-v32n' >> /etc/vconsole.conf
     fi
-    systemctl enable underlay-firstboot.service >/dev/null 2>&1 || true
+}
+
+# var-lib-machines.mount (machinectl's image store in /var/lib/machines.raw)
+# is pulled in by remote-fs.target on every boot and, being a mount unit,
+# waits out systemd's mount rate limit before finding it has nothing to
+# mount; local-fs.target and the login prompt waited with it. Unmask it to
+# use machinectl's raw images.
+post_install() {
+    set_font
+    systemctl enable underlay-firstboot.service underlay-esp.service >/dev/null 2>&1 || true
+    systemctl mask var-lib-machines.mount >/dev/null 2>&1 || true
 }
 
 post_upgrade() {
-    :
+    systemctl enable underlay-esp.service >/dev/null 2>&1 || true
 }

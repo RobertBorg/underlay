@@ -1,0 +1,23 @@
+# The EFI System Partition is mounted by this service rather than by a mount
+# unit. systemd stops starting mount units for the rest of the first second
+# of boot once more than five mounts have come and gone (services' credential
+# mounts do that early), and every sandboxed service touches /boot, so a
+# boot.mount held back that way held dbus, logind and the login prompt for
+# most of a second. mount(8) finds the partition by its UUID in fstab
+# without udev; the fstab entry is noauto.
+[Unit]
+Description=Mount the EFI System Partition
+Documentation=https://github.com/seg6/underlay
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=local-fs.target umount.target
+Conflicts=umount.target
+ConditionPathIsMountPoint=!/boot
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mount /boot
+
+[Install]
+WantedBy=local-fs.target

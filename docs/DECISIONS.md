@@ -239,8 +239,9 @@ It boots through libkrun's embedded EDK2 and systemd-boot from its own
 ESP, not by `underlayd` loading a kernel from the Mac. The kernel then
 belongs to the guest: pacman updates it, mkinitcpio rebuilds its
 initramfs, and nothing on the Mac has to match it. The cost is the
-firmware: about 4.2 s from launch to the login prompt (`boot` suite),
-of which about 1.7 s comes before the kernel starts. Direct kernel boot stays available
+firmware: about 2.1 s from launch to the login prompt (`boot` suite),
+of which about 1.6 s comes before the kernel starts; the guest itself,
+booted without an initramfs, takes half a second. Direct kernel boot stays available
 for kernel work.
 
 The disk is a sparse file with GPT, so it takes the space it uses and can

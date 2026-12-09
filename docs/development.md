@@ -82,6 +82,14 @@ settings are listed at the top of `guest/image/build-image.sh`.
 A disk made larger on the Mac grows at the next boot: `systemd-repart`
 extends the root partition and `systemd-growfs` the filesystem.
 
+The kernel boots without an initramfs: virtio-blk and ext4 are built in,
+so it mounts the root itself. The ESP is mounted at `/boot` by
+`underlay-esp.service` rather than by a mount unit, and
+`var-lib-machines.mount` is masked; both because systemd holds mount units
+back for most of the first second of boot (see the comments in
+`guest/underlay-guest`). The entry with the initramfs stays for recovery:
+`bootctl set-oneshot arch-initramfs.conf` boots it once.
+
 ## The app bundle
 
 ```sh
