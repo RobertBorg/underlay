@@ -1,0 +1,167 @@
+From 10c181b7abfb560af76c4cbe429993b37544eb4b Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 11:00:05 +0100
+Subject: [PATCH] drm/virtio: let the host pace page flips
+
+With the virtio_gpu.host_vblank parameter set, a flush of a blob primary
+plane carries a fence, and the commit's page flip event is sent when the
+host signals that fence instead of on the DRM vblank timer. A host that
+signals it once the frame is on its screen then paces the compositor
+from its own display: the guest draws its next frame just after the
+host's vsync, rather than on a guest timer that drifts against it and
+puts frames in the same host refresh, or none.
+
+Off by default. A host that signals flush fences as soon as the flush is
+processed would let the guest draw as fast as it can.
+---
+ drivers/gpu/drm/virtio/virtgpu_display.c | 29 ++++++++++++++++++
+ drivers/gpu/drm/virtio/virtgpu_drv.h     |  7 +++++
+ drivers/gpu/drm/virtio/virtgpu_plane.c   | 38 ++++++++++++++++++++++--
+ 3 files changed, 71 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/virtio/virtgpu_display.c b/drivers/gpu/drm/virtio/virtgpu_display.c
+index a1a875a..d10ced8 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_display.c
++++ b/drivers/gpu/drm/virtio/virtgpu_display.c
+@@ -125,6 +125,20 @@ static int virtio_gpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 	return 0;
+ }
+ 
++static void virtio_gpu_present_done(struct dma_fence *fence,
++				    struct dma_fence_cb *cb)
++{
++	struct virtio_gpu_output *output =
++		container_of(cb, struct virtio_gpu_output, present_cb);
++	struct drm_device *dev = output->crtc.dev;
++	unsigned long flags;
++
++	spin_lock_irqsave(&dev->event_lock, flags);
++	drm_crtc_send_vblank_event(&output->crtc, output->present_event);
++	output->present_event = NULL;
++	spin_unlock_irqrestore(&dev->event_lock, flags);
++}
++
+ static void virtio_gpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 					 struct drm_atomic_commit *state)
+ {
+@@ -132,6 +146,7 @@ static void virtio_gpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+ 	struct virtio_gpu_output *output = drm_crtc_to_virtio_gpu_output(crtc);
+ 	struct drm_pending_vblank_event *event;
++	struct dma_fence *fence;
+ 
+ 	/*
+ 	 * virtio-gpu can't do modeset and plane update operations
+@@ -146,6 +161,20 @@ static void virtio_gpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 
+ 	event = crtc_state->event;
+ 	crtc_state->event = NULL;
++	fence = output->present_fence;
++	output->present_fence = NULL;
++
++	if (event && fence) {
++		output->present_event = event;
++		spin_unlock_irq(&dev->event_lock);
++		if (dma_fence_add_callback(fence, &output->present_cb,
++					   virtio_gpu_present_done))
++			virtio_gpu_present_done(fence, &output->present_cb);
++		dma_fence_put(fence);
++		return;
++	}
++	if (fence)
++		dma_fence_put(fence);
+ 
+ 	if (event) {
+ 		if (drm_crtc_vblank_get(crtc) == 0)
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
+index f3bbbe4..1daa3c4 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
+@@ -214,7 +214,13 @@ struct virtio_gpu_output {
+ 	int cur_x;
+ 	int cur_y;
+ 	bool needs_modeset;
++	/* host_vblank: the flush fence of this commit, and its page flip event */
++	struct dma_fence *present_fence;
++	struct dma_fence_cb present_cb;
++	struct drm_pending_vblank_event *present_event;
+ };
++extern bool virtio_gpu_host_vblank;
++
+ #define drm_crtc_to_virtio_gpu_output(x) \
+ 	container_of(x, struct virtio_gpu_output, crtc)
+ 
+@@ -228,6 +234,7 @@ struct virtio_gpu_framebuffer {
+ struct virtio_gpu_plane_state {
+ 	struct drm_plane_state base;
+ 	struct virtio_gpu_fence *fence;
++	bool host_vblank;
+ };
+ #define to_virtio_gpu_plane_state(x) \
+ 	container_of(x, struct virtio_gpu_plane_state, base)
+diff --git a/drivers/gpu/drm/virtio/virtgpu_plane.c b/drivers/gpu/drm/virtio/virtgpu_plane.c
+index 640815a..75080ee 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_plane.c
++++ b/drivers/gpu/drm/virtio/virtgpu_plane.c
+@@ -35,6 +35,16 @@
+ 
+ #include "virtgpu_drv.h"
+ 
++/*
++ * Let the host pace the display: fence every flush of a blob primary plane
++ * and send the page flip event when the host signals that fence, which it
++ * does once the frame is on its screen, instead of on the guest's own
++ * vblank timer.
++ */
++bool virtio_gpu_host_vblank;
++module_param_named(host_vblank, virtio_gpu_host_vblank, bool, 0444);
++MODULE_PARM_DESC(host_vblank, "Send page flip events when the host has shown the frame");
++
+ static const uint32_t virtio_gpu_formats[] = {
+ 	DRM_FORMAT_HOST_XRGB8888,
+ };
+@@ -224,8 +234,15 @@ static void virtio_gpu_resource_flush(struct drm_plane *plane,
+ 					      width, height, objs,
+ 					      vgplane_st->fence);
+ 		virtio_gpu_notify(vgdev);
+-		dma_fence_wait_timeout(&vgplane_st->fence->f, true,
+-				       msecs_to_jiffies(50));
++		if (vgplane_st->host_vblank && plane->state->crtc) {
++			struct virtio_gpu_output *output =
++				drm_crtc_to_virtio_gpu_output(plane->state->crtc);
++
++			output->present_fence = dma_fence_get(&vgplane_st->fence->f);
++		} else {
++			dma_fence_wait_timeout(&vgplane_st->fence->f, true,
++					       msecs_to_jiffies(50));
++		}
+ 	} else {
+ 		virtio_gpu_cmd_resource_flush(vgdev, bo->hw_res_handle, x, y,
+ 					      width, height, NULL, NULL);
+@@ -367,10 +384,25 @@ static int virtio_gpu_plane_prepare_fb(struct drm_plane *plane,
+ 
+ 	drm_gem_plane_helper_prepare_fb(plane, new_state);
+ 
+-	if (!bo || (plane->type == DRM_PLANE_TYPE_PRIMARY && !bo->guest_blob))
++	if (!bo)
+ 		return 0;
+ 
+ 	obj = new_state->fb->obj[0];
++	if (virtio_gpu_host_vblank && plane->type == DRM_PLANE_TYPE_PRIMARY &&
++	    (bo->host3d_blob || bo->guest_blob) && !bo->dumb &&
++	    !drm_gem_is_imported(obj)) {
++		vgplane_st->fence = virtio_gpu_fence_alloc(vgdev,
++						     vgdev->fence_drv.context,
++						     0);
++		if (!vgplane_st->fence)
++			return -ENOMEM;
++		vgplane_st->host_vblank = true;
++		return 0;
++	}
++
++	if (plane->type == DRM_PLANE_TYPE_PRIMARY && !bo->guest_blob)
++		return 0;
++
+ 	if (bo->dumb || drm_gem_is_imported(obj)) {
+ 		vgplane_st->fence = virtio_gpu_fence_alloc(vgdev,
+ 						     vgdev->fence_drv.context,
