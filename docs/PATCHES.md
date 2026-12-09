@@ -18,6 +18,7 @@ INPUT=1` against the virglrenderer below.
 | `0003-virtio-gpu-handle-SET_SCANOUT_BLOB` | Scan out blob resources: validate, copy rows from the host mapping on flush, reconfigure only on mode changes | not yet offered |
 | `0004-display-let-backends-show-blob-scanouts-in-place` | `KRUN_DISPLAY_FEATURE_BLOB_SCANOUT`: `present_blob` hands the backend the blob's host memory instead of copying it; `release_blob` before unmap. Older vtables still accepted | not yet offered |
 | `0005-display-let-backends-connect-disconnect-and-resize-d` | `KRUN_DISPLAY_FEATURE_HOTPLUG`: `get_change_fd` and `query_display` let the backend connect, disconnect and re-mode displays while the guest runs; the GPU worker raises `VIRTIO_GPU_EVENT_DISPLAY` and honours `events_clear`. Older vtables still accepted | not yet offered |
+| `0006-display-let-backends-hold-the-guest-s-flush-fence-un` | `KRUN_DISPLAY_FEATURE_PRESENT_FENCE`: `present_blob` may return `KRUN_DISPLAY_PRESENT_PENDING`; the worker then answers a fenced `RESOURCE_FLUSH` when the backend reports the scanout through `get_present_fd` and `take_presented`, so a guest can be paced by the host's display. Older vtables still accepted | not yet offered |
 
 The launcher passes `VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL |
 VIRGLRENDERER_RENDER_SERVER | VIRGLRENDERER_THREAD_SYNC |
@@ -51,6 +52,10 @@ Base: `mesa-26.3.1`. Build KosmicKrisp alone:
 later is required: `VIRTIO_GPU_F_BLOB_ALIGNMENT` makes the guest align
 host-visible blobs to the 16 KiB pages Hypervisor.framework maps, and
 without it `hv_vm_map` fails.
+
+| Patch | What | Upstream |
+|---|---|---|
+| `0101-drm-virtio-let-the-host-pace-page-flips` | `virtio_gpu.host_vblank=1`: fence each flush of a blob primary plane and send the page flip event when the host signals that fence, instead of on the DRM vblank timer. With libkrun's `PRESENT_FENCE` and the app's display link, the compositor draws just after the Mac's vsync | not yet offered; upstream would want a feature bit, not a parameter |
 
 ## Guest environment
 

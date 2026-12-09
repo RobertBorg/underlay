@@ -1,0 +1,544 @@
+From d5eae1add9beca8f8ab85c791e33400432c47240 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 10:53:04 +0100
+Subject: [PATCH 6/6] display: let backends hold the guest's flush fence until
+ the frame is shown
+
+A guest that fences its flush and waits on that fence before drawing
+again can be paced by the host's display instead of its own timer. Until
+now the fence on a RESOURCE_FLUSH signalled as soon as the command was
+processed, whatever the backend did with the frame.
+
+Add KRUN_DISPLAY_FEATURE_PRESENT_FENCE. present_blob may return
+KRUN_DISPLAY_PRESENT_PENDING; the GPU worker then answers a fenced flush
+not through rutabaga but once the backend reports the scanout through
+get_present_fd and take_presented. A newer flush on the same scanout
+releases the one still held, so a guest is never more than one frame
+behind. Unfenced flushes, and backends without the feature, behave as
+before.
+---
+ src/devices/src/virtio/gpu/virtio_gpu.rs |  28 ++++-
+ src/devices/src/virtio/gpu/worker.rs     | 141 +++++++++++++++--------
+ src/display/libkrun_display.h            |  37 ++++++
+ src/display/src/c_to_rust.rs             |  49 +++++++-
+ src/display/src/lib.rs                   |   1 +
+ src/display/src/rust_to_c.rs             |  16 ++-
+ src/libkrun/src/lib.rs                   |   6 +-
+ 7 files changed, 223 insertions(+), 55 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 7832980..490fcde 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -174,6 +174,8 @@ pub struct VirtioGpu {
+     display_backend: DisplayBackendInstance,
+     /// Resources the display backend has been shown in place, to release at unref.
+     blob_presented: BTreeSet<u32>,
++    /// The scanout of the last command's frame, when the backend has not shown it yet.
++    pending_present: Option<u32>,
+ }
+ 
+ impl VirtioGpu {
+@@ -376,6 +378,7 @@ impl VirtioGpu {
+             displays,
+             display_backend,
+             blob_presented: BTreeSet::new(),
++            pending_present: None,
+             #[cfg(target_os = "macos")]
+             map_sender,
+         }
+@@ -632,6 +635,7 @@ impl VirtioGpu {
+         plane: BlobPlane,
+         rect: &Rect,
+     ) -> std::result::Result<(), GpuResponse> {
++        self.pending_present = None;
+         let host_ptr = self.rutabaga.map_ptr(resource_id).map_err(|e| {
+             log::error!("No host mapping for scanout resource {resource_id}: {e}");
+             ErrUnspec
+@@ -646,13 +650,17 @@ impl VirtioGpu {
+             host_ptr: host_ptr as *mut c_void,
+             size,
+         };
+-        self.display_backend
++        let pending = self
++            .display_backend
+             .present_blob(scanout_id, &blob, Some(rect))
+             .map_err(|e| {
+                 log::error!("Failed to present resource {resource_id} on scanout {scanout_id}: {e}");
+                 ErrUnspec
+             })?;
+         self.blob_presented.insert(resource_id);
++        if pending {
++            self.pending_present = Some(scanout_id);
++        }
+         Ok(())
+     }
+ 
+@@ -762,6 +770,24 @@ impl VirtioGpu {
+         Ok(OkDisplayInfo(display_info))
+     }
+ 
++    /// The scanout whose frame the last command left on its way to the screen, if any.
++    pub fn take_pending_present(&mut self) -> Option<u32> {
++        self.pending_present.take()
++    }
++
++    /// The display backend's present fd, if it reports when frames are shown.
++    pub fn present_fd(&mut self) -> Option<RawFd> {
++        self.display_backend.present_fd()
++    }
++
++    /// The scanouts whose pending frames have been shown, as a bit mask.
++    pub fn take_presented(&mut self) -> u32 {
++        self.display_backend.take_presented().unwrap_or_else(|e| {
++            log::error!("take_presented failed: {e}");
++            0
++        })
++    }
++
+     /// The display backend's change fd, if it supports hotplug.
+     pub fn change_fd(&mut self) -> Option<RawFd> {
+         self.display_backend.change_fd()
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index 4c091dc..02070ce 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -1,5 +1,6 @@
+ use std::io::Read;
+ use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
++use std::collections::BTreeMap;
+ use std::sync::atomic::{AtomicU32, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::thread;
+@@ -45,6 +46,9 @@ pub struct Worker {
+     displays: Box<[DisplayInfo]>,
+     display_backend: DisplayBackend<'static>,
+     events: Arc<AtomicU32>,
++    /// Fenced flushes waiting for their frame to be on the screen: the descriptor and the length
++    /// of its response, by scanout.
++    presents: BTreeMap<u32, (u16, u32)>,
+ }
+ 
+ /// VIRTIO_GPU_EVENT_DISPLAY: the guest should ask for the displays again.
+@@ -87,6 +91,7 @@ impl Worker {
+             displays,
+             display_backend,
+             events,
++            presents: BTreeMap::new(),
+         }
+     }
+ 
+@@ -118,24 +123,42 @@ impl Worker {
+             virtio_gpu.refresh_displays();
+         }
+ 
++        // With present fences, flushes wait for the backend to show their frame.
++        let present_fd = virtio_gpu.present_fd();
++
+         loop {
+-            if let Some(fd) = change_fd {
+-                let (control, change) = Self::wait(self.control_evt.as_raw_fd(), fd);
+-                if change {
+-                    let mut buf = [0u8; 64];
+-                    // SAFETY: reads into a local buffer; poll says there is data.
+-                    unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+-                    if virtio_gpu.refresh_displays() {
+-                        self.events.fetch_or(EVENT_DISPLAY, Ordering::AcqRel);
+-                        if let Err(e) = self.interrupt.try_signal_config_change() {
+-                            error!("Error signaling a display change: {e:?}");
+-                        }
++            let [control, change, presented] = if change_fd.is_some() || present_fd.is_some() {
++                Self::wait([Some(self.control_evt.as_raw_fd()), change_fd, present_fd])
++            } else {
++                [true, false, false]
++            };
++            if let (true, Some(fd)) = (change, change_fd) {
++                Self::drain(fd);
++                if virtio_gpu.refresh_displays() {
++                    self.events.fetch_or(EVENT_DISPLAY, Ordering::AcqRel);
++                    if let Err(e) = self.interrupt.try_signal_config_change() {
++                        error!("Error signaling a display change: {e:?}");
++                    }
++                }
++            }
++            if let (true, Some(fd)) = (presented, present_fd) {
++                Self::drain(fd);
++                let shown = virtio_gpu.take_presented();
++                let mut used = false;
++                for scanout in 0..u32::BITS {
++                    if shown & (1 << scanout) != 0 {
++                        used |= self.complete_present(scanout);
+                     }
+                 }
+-                if !control {
+-                    continue;
++                if used {
++                    if let Err(e) = self.interrupt.try_signal_used_queue() {
++                        error!("Error signaling queue: {e:?}");
++                    }
+                 }
+             }
++            if !control {
++                continue;
++            }
+             if let Err(e) = self.control_evt.read() {
+                 error!("Failed to read control_evt: {e:?}");
+                 continue;
+@@ -148,32 +171,43 @@ impl Worker {
+         }
+     }
+ 
+-    /// Waits until the control queue or the display change fd is readable.
+-    fn wait(control: RawFd, change: RawFd) -> (bool, bool) {
+-        let mut fds = [
+-            libc::pollfd {
+-                fd: control,
+-                events: libc::POLLIN,
+-                revents: 0,
+-            },
+-            libc::pollfd {
+-                fd: change,
+-                events: libc::POLLIN,
+-                revents: 0,
+-            },
+-        ];
+-        let ready =
+-            |f: &libc::pollfd| f.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
++    /// Returns a held flush to the guest, which signals its fence. True if there was one.
++    fn complete_present(&mut self, scanout: u32) -> bool {
++        let Some((index, len)) = self.presents.remove(&scanout) else {
++            return false;
++        };
++        if let Err(e) = self.control_queue.lock().unwrap().add_used(&self.mem, index, len) {
++            error!("failed to add used elements to the queue: {e:?}");
++        }
++        true
++    }
++
++    fn drain(fd: RawFd) {
++        let mut buf = [0u8; 64];
++        // SAFETY: reads into a local buffer from a descriptor poll says is readable.
++        unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
++    }
++
++    /// Waits until any of the descriptors is readable.
++    fn wait<const N: usize>(fds: [Option<RawFd>; N]) -> [bool; N] {
++        let mut pollfds = fds.map(|fd| libc::pollfd {
++            fd: fd.unwrap_or(-1),
++            events: libc::POLLIN,
++            revents: 0,
++        });
+         loop {
+-            // SAFETY: two valid pollfds.
+-            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
++            // SAFETY: N valid pollfds; negative descriptors are ignored.
++            let n = unsafe { libc::poll(pollfds.as_mut_ptr(), N as libc::nfds_t, -1) };
+             if n > 0 {
+-                return (ready(&fds[0]), ready(&fds[1]));
++                let ready = libc::POLLIN | libc::POLLHUP | libc::POLLERR;
++                return pollfds.map(|f| f.revents & ready != 0);
+             }
+             let e = std::io::Error::last_os_error();
+             if e.kind() != std::io::ErrorKind::Interrupted {
+                 error!("poll on the GPU queues failed: {e}");
+-                return (true, false);
++                let mut all = [false; N];
++                all[0] = true;
++                return all;
+             }
+         }
+     }
+@@ -438,10 +472,12 @@ impl Worker {
+                 let mut gpu_cmd = None;
+                 let mut ctrl_hdr = None;
+                 let mut len = 0;
++                let mut pending_present = None;
+ 
+                 match GpuCommand::decode(&mut reader) {
+                     Ok((hdr, cmd)) => {
+                         resp = self.process_gpu_command(virtio_gpu, &mem, hdr, cmd, &mut reader);
++                        pending_present = virtio_gpu.take_pending_present();
+                         ctrl_hdr = Some(hdr);
+                         gpu_cmd = Some(cmd);
+                     }
+@@ -471,19 +507,23 @@ impl Worker {
+                             ctx_id = ctrl_hdr.ctx_id;
+                             ring_idx = ctrl_hdr.ring_idx;
+ 
+-                            let fence = RutabagaFence {
+-                                flags,
+-                                fence_id,
+-                                ctx_id,
+-                                ring_idx,
+-                            };
+-                            gpu_response = match virtio_gpu.create_fence(fence) {
+-                                Ok(_) => gpu_response,
+-                                Err(fence_resp) => {
+-                                    warn!("create_fence {fence_id} -> {fence_resp:?}");
+-                                    fence_resp
+-                                }
+-                            };
++                            // A flush whose frame is not on the screen yet is answered when it
++                            // is (complete_present), not through rutabaga.
++                            if pending_present.is_none() {
++                                let fence = RutabagaFence {
++                                    flags,
++                                    fence_id,
++                                    ctx_id,
++                                    ring_idx,
++                                };
++                                gpu_response = match virtio_gpu.create_fence(fence) {
++                                    Ok(_) => gpu_response,
++                                    Err(fence_resp) => {
++                                        warn!("create_fence {fence_id} -> {fence_resp:?}");
++                                        fence_resp
++                                    }
++                                };
++                            }
+                         }
+                     }
+ 
+@@ -494,7 +534,14 @@ impl Worker {
+                         Err(e) => debug!("ctrl queue response encode error: {e:?}"),
+                     }
+ 
+-                    if flags & VIRTIO_GPU_FLAG_FENCE != 0 {
++                    if let (true, Some(scanout)) =
++                        (flags & VIRTIO_GPU_FLAG_FENCE != 0, pending_present)
++                    {
++                        // A newer frame replaces the one still waiting; let that flush go.
++                        used_any |= self.complete_present(scanout);
++                        self.presents.insert(scanout, (head.index, len));
++                        add_to_queue = false;
++                    } else if flags & VIRTIO_GPU_FLAG_FENCE != 0 {
+                         let ring = match flags & VIRTIO_GPU_FLAG_INFO_RING_IDX {
+                             0 => VirtioGpuRing::Global,
+                             _ => VirtioGpuRing::ContextSpecific { ctx_id, ring_idx },
+diff --git a/src/display/libkrun_display.h b/src/display/libkrun_display.h
+index 794cb5d..c418750 100644
+--- a/src/display/libkrun_display.h
++++ b/src/display/libkrun_display.h
+@@ -56,6 +56,22 @@ extern "C" {
+  */
+ #define KRUN_DISPLAY_FEATURE_HOTPLUG 4
+ 
++/**
++ * Indicates that the implementation can say when a blob frame is on the screen, so that the
++ * guest's fence on its flush signals then rather than as soon as `present_blob` returns. A guest
++ * that waits on that fence before drawing again is then paced by the host's display.
++ * If supported, the implementation must also provide `get_present_fd` and `take_presented`, and
++ * `present_blob` may return KRUN_DISPLAY_PRESENT_PENDING.
++ */
++#define KRUN_DISPLAY_FEATURE_PRESENT_FENCE 8
++
++/**
++ * Returned by `present_blob` when the frame is not on the screen yet. The implementation must
++ * later report the scanout through `take_presented`, and should do so even if the frame is never
++ * shown (the scanout is hidden or disabled), so the guest does not wait forever.
++ */
++#define KRUN_DISPLAY_PRESENT_PENDING 1
++
+ /**
+  * Called to create a display instance.
+  *
+@@ -257,6 +273,25 @@ typedef int (*krun_display_get_change_fd_fn)(void *instance);
+  */
+ typedef int32_t (*krun_display_query_display_fn)(void *instance, uint32_t display_id, struct krun_display_mode *mode);
+ 
++/**
++ * Returns a file descriptor that becomes readable when frames `present_blob` left pending are on
++ * the screen. libkrun reads and discards whatever is in it, then calls `take_presented`. Called
++ * once, after `create`; the descriptor stays owned by the implementation.
++ *
++ * Returns:
++ *  The file descriptor, or a negative error code (KRUN_DISPLAY_ERR_*).
++ */
++typedef int (*krun_display_get_present_fd_fn)(void *instance);
++
++/**
++ * Sets bit N of "scanouts" for every scanout N whose pending frame has been shown since the last
++ * call, and clears those.
++ *
++ * Returns:
++ *  Zero on success or a negative error code (KRUN_DISPLAY_ERR_*) otherwise.
++ */
++typedef int32_t (*krun_display_take_presented_fn)(void *instance, uint32_t *scanouts);
++
+ struct krun_display_basic_framebuffer_vtable {
+     krun_display_destroy_fn             destroy; // (optional)
+     krun_display_disable_scanout_fn     disable_scanout; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+@@ -267,6 +302,8 @@ struct krun_display_basic_framebuffer_vtable {
+     krun_display_release_blob_fn        release_blob; // Required by KRUN_DISPLAY_FEATURE_BLOB_SCANOUT
+     krun_display_get_change_fd_fn       get_change_fd; // Required by KRUN_DISPLAY_FEATURE_HOTPLUG
+     krun_display_query_display_fn       query_display; // Required by KRUN_DISPLAY_FEATURE_HOTPLUG
++    krun_display_get_present_fd_fn      get_present_fd; // Required by KRUN_DISPLAY_FEATURE_PRESENT_FENCE
++    krun_display_take_presented_fn      take_presented; // Required by KRUN_DISPLAY_FEATURE_PRESENT_FENCE
+ };
+ 
+ union krun_display_vtable {
+diff --git a/src/display/src/c_to_rust.rs b/src/display/src/c_to_rust.rs
+index 4a5c7d3..98e0546 100644
+--- a/src/display/src/c_to_rust.rs
++++ b/src/display/src/c_to_rust.rs
+@@ -47,6 +47,7 @@ pub struct DisplayBackendInstance {
+     vtable: DisplayBasicFramebufferVtable,
+     blob: bool,
+     hotplug: bool,
++    present_fence: bool,
+ }
+ 
+ // By design the struct is !Send and !Sync to allow for the implementation to safely assume that
+@@ -142,12 +143,19 @@ impl DisplayBackendBasicFramebuffer for DisplayBackendInstance {
+         scanout_id: u32,
+         blob: &Blob,
+         rect: Option<&Rect>,
+-    ) -> Result<(), DisplayBackendError> {
+-        into_rust_result! {
++    ) -> Result<bool, DisplayBackendError> {
++        let present_fence = self.present_fence;
++        into_rust_result!(
+             method_call!{
+                 self.present_blob(scanout_id, blob as *const _, rect.map(|r| r as *const _).unwrap_or(null()))
++            },
++            0 => Ok(false),
++            1 if present_fence => Ok(true),
++            code @ 0.. => {
++                log::warn!("present_blob: Unknown OK result code: {code}");
++                Ok(false)
+             }
+-        }
++        )
+     }
+ 
+     fn release_blob(&mut self, resource_id: u32) -> Result<(), DisplayBackendError> {
+@@ -171,6 +179,29 @@ impl DisplayBackendBasicFramebuffer for DisplayBackendInstance {
+         }
+     }
+ 
++    fn present_fd(&mut self) -> Option<std::os::fd::RawFd> {
++        if !self.present_fence {
++            return None;
++        }
++        let get = self.vtable.get_present_fd?;
++        // SAFETY: the backend declared PRESENT_FENCE, so the method is implemented.
++        match unsafe { get(self.instance) } {
++            fd if fd >= 0 => Some(fd),
++            e => {
++                error!("get_present_fd failed: {e}");
++                None
++            }
++        }
++    }
++
++    fn take_presented(&mut self) -> Result<u32, DisplayBackendError> {
++        let mut scanouts = 0u32;
++        into_rust_result! {
++            method_call!{ self.take_presented(&raw mut scanouts) }
++        }?;
++        Ok(scanouts)
++    }
++
+     fn query_display(&mut self, display_id: u32) -> Result<DisplayMode, DisplayBackendError> {
+         let mut mode = DisplayMode {
+             enabled: 0,
+@@ -218,6 +249,8 @@ impl DisplayBackend<'_> {
+                 .contains(DisplayFeatures::BLOB_SCANOUT),
+             hotplug: DisplayFeatures::from_bits_retain(self.features)
+                 .contains(DisplayFeatures::HOTPLUG),
++            present_fence: DisplayFeatures::from_bits_retain(self.features)
++                .contains(DisplayFeatures::PRESENT_FENCE),
+         })
+     }
+ 
+@@ -261,6 +294,16 @@ impl DisplayBackend<'_> {
+                     error!("Missing required methods for HOTPLUG");
+                     return false;
+                 }
++            } else if feature.contains(DisplayFeatures::PRESENT_FENCE) {
++                // SAFETY: as above; PRESENT_FENCE extends the basic framebuffer vtable.
++                if unsafe {
++                    self.vtable.basic_framebuffer.present_blob.is_none()
++                        || self.vtable.basic_framebuffer.get_present_fd.is_none()
++                        || self.vtable.basic_framebuffer.take_presented.is_none()
++                } {
++                    error!("Missing required methods for PRESENT_FENCE");
++                    return false;
++                }
+             } else {
+                 warn!("Unknown display features ({feature:x}) will be ignored")
+             }
+diff --git a/src/display/src/lib.rs b/src/display/src/lib.rs
+index 0008cfc..44386a5 100644
+--- a/src/display/src/lib.rs
++++ b/src/display/src/lib.rs
+@@ -22,6 +22,7 @@ bitflags! {
+         const BASIC_FRAMEBUFFER = header::KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER as u64;
+         const BLOB_SCANOUT = header::KRUN_DISPLAY_FEATURE_BLOB_SCANOUT as u64;
+         const HOTPLUG = header::KRUN_DISPLAY_FEATURE_HOTPLUG as u64;
++        const PRESENT_FENCE = header::KRUN_DISPLAY_FEATURE_PRESENT_FENCE as u64;
+     }
+ }
+ 
+diff --git a/src/display/src/rust_to_c.rs b/src/display/src/rust_to_c.rs
+index 94e94d9..5982fd8 100644
+--- a/src/display/src/rust_to_c.rs
++++ b/src/display/src/rust_to_c.rs
+@@ -39,12 +39,14 @@ pub trait DisplayBackendBasicFramebuffer {
+         false
+     }
+ 
++    /// Shows a blob scanout in place. True when the frame is not on the screen yet and will be
++    /// reported by `take_presented`.
+     fn present_blob(
+         &mut self,
+         _scanout_id: u32,
+         _blob: &Blob,
+         _rect: Option<&Rect>,
+-    ) -> Result<(), DisplayBackendError> {
++    ) -> Result<bool, DisplayBackendError> {
+         Err(DisplayBackendError::MethodNotSupported)
+     }
+ 
+@@ -60,6 +62,16 @@ pub trait DisplayBackendBasicFramebuffer {
+     fn query_display(&mut self, _display_id: u32) -> Result<DisplayMode, DisplayBackendError> {
+         Err(DisplayBackendError::MethodNotSupported)
+     }
++
++    /// The descriptor that becomes readable when pending frames are shown, if implemented.
++    fn present_fd(&mut self) -> Option<std::os::fd::RawFd> {
++        None
++    }
++
++    /// A bit per scanout whose pending frame has been shown.
++    fn take_presented(&mut self) -> Result<u32, DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
+ }
+ 
+ pub trait IntoDisplayBackend<T: Sync> {
+@@ -175,6 +187,8 @@ impl<T: Sync, I: DisplayBackendBasicFramebuffer + DisplayBackendNew<T>> IntoDisp
+                     release_blob: None,
+                     get_change_fd: None,
+                     query_display: None,
++                    get_present_fd: None,
++                    take_presented: None,
+                 },
+             },
+         }
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index 3d04279..1a3b676 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -1615,9 +1615,9 @@ pub extern "C" fn krun_set_display_backend(
+     vtable: *const c_void,
+     vtable_size: usize,
+ ) -> i32 {
+-    // Callers built before KRUN_DISPLAY_FEATURE_BLOB_SCANOUT and _HOTPLUG pass a vtable without
+-    // their four methods; the missing tail reads as NULL.
+-    const NEWER_METHODS_SIZE: usize = 4 * size_of::<usize>();
++    // Callers built before KRUN_DISPLAY_FEATURE_BLOB_SCANOUT, _HOTPLUG and _PRESENT_FENCE pass a
++    // vtable without their six methods; the missing tail reads as NULL.
++    const NEWER_METHODS_SIZE: usize = 6 * size_of::<usize>();
+     if vtable_size < size_of::<DisplayBackend>() - NEWER_METHODS_SIZE {
+         return -libc::EINVAL;
+     }
