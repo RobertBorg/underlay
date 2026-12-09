@@ -24,6 +24,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
 | `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
 | `guest/image` | The mkosi definition of the base image | not started |
+| `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
 | `dist/` | Entitlements, launchd agent, signing | not started |
 | `vendor/libkrun` | libkrun, a pinned fork, as a submodule | not started |
 | `docs/` | The documents | |
