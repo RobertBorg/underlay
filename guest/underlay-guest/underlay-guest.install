@@ -1,0 +1,11 @@
+# The console's 8x16 font is unreadably small on a Retina panel.
+post_install() {
+    if ! grep -q '^FONT=' /etc/vconsole.conf 2>/dev/null; then
+        echo 'FONT=ter-v32n' >> /etc/vconsole.conf
+    fi
+    systemctl enable underlay-firstboot.service >/dev/null 2>&1 || true
+}
+
+post_upgrade() {
+    :
+}

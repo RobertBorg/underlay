@@ -13,13 +13,13 @@
 # initramfs at /etc/underlay/archlinuxarm.gpg (archlinuxarm.asc here).
 #
 # Settings and their defaults:
-#   DISK=/dev/vda  HOSTNAME=laptop  USERNAME=  PASSWORD_HASH=  SSH_KEY=
+#   DISK=/dev/vda  HOSTNAME=  USERNAME=  PASSWORD_HASH=  SSH_KEY=
 #   EXTRA_PACKAGES=   from the repositories, for development images
 #   ROOT_SSH_KEY=     lets that key log in as root, for development images
 #   TARBALL_URL=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
 #   ESP_MIB=512
-# With no USERNAME, no user is made (the shipped image has none; the user
-# is made on first boot). SSH_KEY is for development images. Root stays
+# With no HOSTNAME, the tarball's stays. With no USERNAME, no user is made
+# (the shipped image has none; underlay-guest makes one on first boot). SSH_KEY is for development images. Root stays
 # locked either way.
 set -eu
 
@@ -27,7 +27,7 @@ log() { echo "underlay-image: $*" > /dev/console; }
 die() { log "FAILED: $*"; sleep 2; poweroff -f; }
 
 DISK=/dev/vda
-HOSTNAME=laptop
+HOSTNAME=
 USERNAME=
 PASSWORD_HASH=
 SSH_KEY=
@@ -129,7 +129,7 @@ UUID=$ESP_UUID /boot vfat rw,relatime,fmask=0077,dmask=0077 0 2
 CONF
 
 log "system"
-echo "$HOSTNAME" > /mnt/etc/hostname
+[ -n "$HOSTNAME" ] && echo "$HOSTNAME" > /mnt/etc/hostname
 chr passwd -l root >/dev/null
 chr sh -c 'id alarm >/dev/null 2>&1 && userdel -r alarm' 2>/dev/null || true
 if [ -n "$USERNAME" ]; then
@@ -156,6 +156,10 @@ rm -f /mnt/etc/resolv.conf
 
 umount /mnt/share
 rmdir /mnt/share
+# Hand freed blocks (the tarball, pacman's downloads) back to the host, so
+# the disk file holds only what the system uses and packs small.
+fstrim /mnt/boot >/dev/null 2>&1 || true
+fstrim /mnt >/dev/null 2>&1 || true
 umount -R /mnt || { log "unmounting lazily"; umount -R -l /mnt; }
 sync
 log "done"

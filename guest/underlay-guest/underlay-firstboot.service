@@ -1,0 +1,20 @@
+[Unit]
+Description=Make the first user account
+ConditionPathExists=!/var/lib/underlay/user-created
+After=systemd-vconsole-setup.service systemd-user-sessions.service
+Before=getty@tty1.service
+Conflicts=plymouth-quit.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/underlay/firstboot
+StandardInput=tty
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

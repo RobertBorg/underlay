@@ -1,0 +1,62 @@
+#!/bin/bash
+# First boot: the image ships with no user and root locked, so make the
+# user's account here, on the console, before the login prompt appears.
+# Does nothing if an account already exists (a development image, say).
+set -u
+done=/var/lib/underlay/user-created
+mark() { mkdir -p "${done%/*}"; touch "$done"; }
+
+if awk -F: '$3 >= 1000 && $3 < 60000 { found = 1 } END { exit !found }' /etc/passwd; then
+    mark
+    exit 0
+fi
+
+clear
+cat <<'TEXT'
+
+  Arch Linux ARM, running on Underlay.
+
+  Make your account. It can use sudo; root has no password and cannot
+  log in. Install whatever you like with pacman from there.
+
+TEXT
+
+while :; do
+    read -rp "  User name: " name
+    if [[ ! $name =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        echo "  Lower-case letters, digits, - and _, starting with a letter."
+    elif getent passwd "$name" >/dev/null; then
+        echo "  $name is taken by the system."
+    else
+        break
+    fi
+done
+
+while :; do
+    read -rsp "  Password: " pw; echo
+    read -rsp "  Again: " pw2; echo
+    if [[ -z $pw ]]; then
+        echo "  The password cannot be empty."
+    elif [[ $pw != "$pw2" ]]; then
+        echo "  They differ; once more."
+    else
+        break
+    fi
+done
+
+while :; do
+    read -rp "  Time zone, like Europe/Berlin [UTC]: " tz
+    tz=${tz:-UTC}
+    [[ -f /usr/share/zoneinfo/$tz && $tz != */../* ]] && break
+    echo "  No such zone; see /usr/share/zoneinfo."
+done
+
+useradd -m -G wheel -s /bin/bash "$name"
+printf '%s:%s\n' "$name" "$pw" | chpasswd
+unset pw pw2
+install -m 440 /dev/stdin /etc/sudoers.d/10-wheel <<<'%wheel ALL=(ALL:ALL) ALL'
+ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime
+mark
+echo
+echo "  Done. Log in as $name."
+sleep 1

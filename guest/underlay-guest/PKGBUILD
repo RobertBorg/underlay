@@ -1,24 +1,29 @@
 # The guest side of Underlay that is not the kernel: GPU environment,
-# pacing, and growing the disk. Everything here is configuration; the
-# desktop is the user's.
+# pacing, growing the disk, the console font and making the first account.
+# No desktop: what to install is the user's choice.
 pkgname=underlay-guest
 pkgver=1
-pkgrel=2
+pkgrel=4
 pkgdesc="Settings for Arch Linux ARM running under Underlay"
 arch=('any')
 url="https://github.com/seg6/underlay"
 license=('Apache-2.0')
-depends=('linux-underlay' 'mesa' 'vulkan-virtio' 'systemd')
+depends=('linux-underlay' 'mesa' 'vulkan-virtio' 'systemd' 'sudo' 'terminus-font')
+install=underlay-guest.install
 backup=('etc/environment.d/50-underlay-mesa.conf')
 source=('50-underlay-mesa.conf'
         'underlay.modprobe.conf'
         '50-root.conf'
-        'underlay-mesa.sh')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'underlay-mesa.sh'
+        'firstboot'
+        'underlay-firstboot.service')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 50-underlay-mesa.conf "$pkgdir/etc/environment.d/50-underlay-mesa.conf"
   install -Dm644 underlay.modprobe.conf "$pkgdir/usr/lib/modprobe.d/underlay.conf"
   install -Dm644 50-root.conf "$pkgdir/usr/lib/repart.d/50-root.conf"
   install -Dm644 underlay-mesa.sh "$pkgdir/etc/profile.d/underlay-mesa.sh"
+  install -Dm755 firstboot "$pkgdir/usr/lib/underlay/firstboot"
+  install -Dm644 underlay-firstboot.service "$pkgdir/usr/lib/systemd/system/underlay-firstboot.service"
 }
