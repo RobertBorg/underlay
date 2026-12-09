@@ -5,6 +5,7 @@ mod battery;
 mod boot;
 mod drain;
 mod frames;
+mod gpu;
 mod idle;
 mod meta;
 mod stats;
@@ -79,6 +80,25 @@ enum Suite {
         /// Seconds to wait for a login prompt.
         #[arg(long, default_value_t = 120)]
         timeout: u32,
+    },
+    /// The guest's graphics on the Mac's GPU: Vulkan, the compositor, and
+    /// vkcube's cadence on screen.
+    Gpu {
+        /// Command that runs a command line in the guest, e.g.
+        /// "ssh -p 2222 root@127.0.0.1"; the guest needs a Hyprland session.
+        #[arg(long)]
+        guest: String,
+        /// Seconds to record vkcube.
+        #[arg(long, default_value_t = 60)]
+        duration: u32,
+        /// Seconds between starting vkcube and recording.
+        #[arg(long, default_value_t = 3)]
+        warmup: u32,
+        #[arg(long, default_value = "underlay")]
+        label: String,
+        /// The app, by pid or exact name.
+        #[arg(long, default_value = "Underlay")]
+        app: String,
     },
     /// Frame cadence on the Mac's screens while the guest animates.
     Frames {
@@ -203,6 +223,41 @@ fn main() -> Result<()> {
                 }
             }
             print_checks(&result.checks);
+            println!("wrote {}", path.display());
+        }
+        Suite::Gpu {
+            guest,
+            duration,
+            warmup,
+            label,
+            app,
+        } => {
+            let result = gpu::run(gpu::Options {
+                duration_s: duration,
+                warmup_s: warmup,
+                label,
+                app,
+                guest,
+            })?;
+            std::fs::create_dir_all(&cli.out)?;
+            let path = cli
+                .out
+                .join(format!("gpu-{}-{}.json", result.label, result.frames.meta.started_unix));
+            std::fs::write(&path, serde_json::to_vec_pretty(&result)?)?;
+            println!("gpu [{}]", result.label);
+            for d in &result.devices {
+                println!("  vulkan     {} ({}, {})", d.name, d.kind, d.driver);
+            }
+            println!(
+                "  compositor {}",
+                result
+                    .compositor_renderer
+                    .as_deref()
+                    .unwrap_or("no renderer in its log")
+            );
+            // The frames report prints vkcube's checks.
+            print_checks(&result.checks[..result.checks.len() - result.frames.checks.len()]);
+            report_frames(&result.frames);
             println!("wrote {}", path.display());
         }
         Suite::Frames {
