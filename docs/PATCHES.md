@@ -52,6 +52,7 @@ Base: `mesa-26.3.1`. Build KosmicKrisp alone:
 | Patch | What | Upstream |
 |---|---|---|
 | `0001-kosmickrisp-linear-color-attachments` | Allow color attachments on linear images; refuse input attachments on them instead, and keep their attachment views out of array types | not offered: Mesa takes no agent-written contributions; to be rewritten by hand first |
+| `0002-kosmickrisp-unroll-ahead-of-the-render-pass` | Run the compute pass that unrolls a direct draw (primitive restart on lists, which every WebGL2 context turns on) in a Metal command buffer committed ahead of the render pass, instead of ending and reloading the render pass around every such draw | not offered: Mesa takes no agent-written contributions; to be rewritten by hand first |
 
 ## Guest kernel
 

@@ -1,0 +1,293 @@
+Base: mesa-26.3.1 (fec8830)
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 22f4bf7..8b1d2ec 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -69,6 +69,24 @@ end_recording(struct kk_cmd_buffer *cmd)
+    mtl_end_command_buffer(cmd->metal.cmd_buf);
+    kk_cmd_pool_return_allocator(kk_cmd_buffer_pool(cmd), cmd->metal.allocator);
+    cmd->metal.allocator = NULL;
++   if (cmd->metal.pre_gfx_allocator) {
++      kk_cmd_pool_return_allocator(kk_cmd_buffer_pool(cmd),
++                                   cmd->metal.pre_gfx_allocator);
++      cmd->metal.pre_gfx_allocator = NULL;
++   }
++}
++
++static void
++release_split_cmd_bufs(struct kk_cmd_buffer *cmd)
++{
++   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
++
++   util_dynarray_foreach(&cmd->metal.cmd_bufs, mtl_command_buffer *, buf) {
++      if (*buf)
++         kk_cmd_pool_return_cmd_buf(pool, *buf);
++   }
++   util_dynarray_clear(&cmd->metal.cmd_bufs);
++   cmd->metal.pre_gfx_slot = -1;
+ }
+ 
+ static void
+@@ -83,6 +101,8 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+ 
+    /* Ensure closed command buffer for safe returns to pool */
+    end_recording(cmd);
++   release_split_cmd_bufs(cmd);
++   util_dynarray_fini(&cmd->metal.cmd_bufs);
+    if (cmd->metal.cmd_buf)
+       kk_cmd_pool_return_cmd_buf(pool, cmd->metal.cmd_buf);
+    cmd->metal.cmd_buf = NULL;
+@@ -129,6 +149,8 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+    cmd->ts_resolves = UTIL_DYNARRAY_INIT;
+    cmd->ts_stage_map = UTIL_DYNARRAY_INIT;
+    cmd->post_render_writes = UTIL_DYNARRAY_INIT;
++   cmd->metal.cmd_bufs = UTIL_DYNARRAY_INIT;
++   cmd->metal.pre_gfx_slot = -1;
+ 
+    {
+       mtl_argument_table_descriptor *desc = mtl_new_argument_table_descriptor();
+@@ -163,6 +185,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+ 
+    /* Ensure closed command buffer so we can start it again */
+    end_recording(cmd);
++   release_split_cmd_bufs(cmd);
+    kk_cmd_release_resources(dev, cmd);
+ 
+    cmd->uploader.bo = NULL;
+@@ -257,6 +280,25 @@ kk_encoder_update_debug(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+       mtl_encoder_push_debug_group(encoder, label->pLabelName);
+ }
+ 
++static void
++cs_split_for_pre_gfx(struct kk_cmd_buffer *cmd)
++{
++   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
++   mtl_command_buffer *next = kk_cmd_pool_get_cmd_buf(pool);
++   mtl_command_buffer *none = NULL;
++
++   if (next == NULL)
++      return;
++
++   mtl_end_command_buffer(cmd->metal.cmd_buf);
++   util_dynarray_append(&cmd->metal.cmd_bufs, cmd->metal.cmd_buf);
++   cmd->metal.pre_gfx_slot =
++      util_dynarray_num_elements(&cmd->metal.cmd_bufs, mtl_command_buffer *);
++   util_dynarray_append(&cmd->metal.cmd_bufs, none);
++   mtl_begin_command_buffer(next, cmd->metal.allocator);
++   cmd->metal.cmd_buf = next;
++}
++
+ void
+ cs_start_render(struct kk_cmd_buffer *cmd)
+ {
+@@ -266,6 +308,7 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+ 
+    /* Ensure no other active encoder, aka compute */
+    cs_end(cmd);
++   cs_split_for_pre_gfx(cmd);
+ 
+    cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
+       cmd->metal.cmd_buf, state->render_pass_descriptor);
+@@ -330,6 +373,41 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+    return cmd->metal.compute;
+ }
+ 
++mtl_compute_encoder *
++cs_get_pre_gfx_compute(struct kk_cmd_buffer *cmd)
++{
++   if (cmd->metal.render == NULL || cmd->metal.pre_gfx_slot < 0)
++      return cs_get_compute(cmd);
++
++   if (cmd->metal.pre_gfx == NULL) {
++      struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
++
++      if (cmd->metal.pre_gfx_allocator == NULL)
++         cmd->metal.pre_gfx_allocator = kk_cmd_pool_get_allocator(pool);
++      if (cmd->metal.pre_gfx_allocator == NULL)
++         return cs_get_compute(cmd);
++
++      mtl_command_buffer *buf = kk_cmd_pool_get_cmd_buf(pool);
++      if (buf == NULL)
++         return cs_get_compute(cmd);
++
++      mtl_begin_command_buffer(buf, cmd->metal.pre_gfx_allocator);
++      *util_dynarray_element(&cmd->metal.cmd_bufs, mtl_command_buffer *,
++                             cmd->metal.pre_gfx_slot) = buf;
++      cmd->metal.pre_gfx = buf;
++   }
++
++   if (cmd->metal.pre_gfx_compute == NULL) {
++      cmd->metal.pre_gfx_compute =
++         mtl_new_compute_command_encoder(cmd->metal.pre_gfx);
++      mtl_compute_set_argument_table(cmd->metal.pre_gfx_compute,
++                                     cmd->argument_table);
++      kk_encoder_update_debug(cmd, cmd->metal.pre_gfx_compute);
++   }
++
++   return cmd->metal.pre_gfx_compute;
++}
++
+ static void
+ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+ {
+@@ -363,6 +441,20 @@ flush_post_render_writes(struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->post_render_writes);
+ }
+ 
++static void
++end_pre_gfx(struct kk_cmd_buffer *cmd)
++{
++   if (cmd->metal.pre_gfx_compute) {
++      end_encoder(cmd, cmd->metal.pre_gfx_compute);
++      cmd->metal.pre_gfx_compute = NULL;
++   }
++   if (cmd->metal.pre_gfx) {
++      mtl_end_command_buffer(cmd->metal.pre_gfx);
++      cmd->metal.pre_gfx = NULL;
++   }
++   cmd->metal.pre_gfx_slot = -1;
++}
++
+ void
+ cs_end(struct kk_cmd_buffer *cmd)
+ {
+@@ -372,6 +464,7 @@ cs_end(struct kk_cmd_buffer *cmd)
+    if (cmd->metal.render) {
+       end_encoder(cmd, cmd->metal.render);
+       cmd->metal.render = NULL;
++      end_pre_gfx(cmd);
+ 
+       /* The stage map is only valid for the current render encoder */
+       util_dynarray_clear(&cmd->ts_stage_map);
+@@ -806,7 +899,9 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
+ 
+-   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   mtl_compute_encoder *encoder = cmd->metal.use_pre_gfx
++                                     ? cs_get_pre_gfx_compute(cmd)
++                                     : cs_get_compute(cmd);
+    mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+                                     MTL_STAGE_DISPATCH);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 46dfa33..0125f4a 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -229,6 +229,12 @@ struct kk_cmd_buffer {
+       mtl_command_buffer *cmd_buf;
+       mtl_render_encoder *render;
+       mtl_compute_encoder *compute;
++      struct util_dynarray cmd_bufs;
++      mtl_command_allocator *pre_gfx_allocator;
++      mtl_command_buffer *pre_gfx;
++      mtl_compute_encoder *pre_gfx_compute;
++      int32_t pre_gfx_slot;
++      bool use_pre_gfx;
+    } metal;
+    /* Pending timestamp resolves (struct kk_ts_resolve), flushed at cs_end. */
+    struct util_dynarray ts_resolves;
+@@ -302,6 +308,7 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
+ void cs_start_render(struct kk_cmd_buffer *cmd);
+ mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
+ mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
++mtl_compute_encoder *cs_get_pre_gfx_compute(struct kk_cmd_buffer *cmd);
+ void cs_end(struct kk_cmd_buffer *cmd);
+ void kk_cmd_bind_root_to_argument_table(struct kk_cmd_buffer *cmd,
+                                         uint64_t addr);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 8f627aa..ee9778f 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1058,16 +1058,21 @@ kk_heap(struct kk_cmd_buffer *cmd)
+    if (!cmd->uses_heap) {
+       uint64_t addr = dev->heap->gpu;
+ 
+-      /* Zeroing the allocated index frees everything. Force compute encoder
+-       * since this path is only taken by tessellation and unroll which already
+-       * force a compute encoder break */
+-      mtl_compute_encoder *encoder = cs_get_compute(cmd);
+-      kk_cmd_write(cmd, (struct libkk_imm_write){
+-                           addr + offsetof(struct poly_heap, bottom), 0});
+-
+-      /* Ensure heap is set to 0 before we allocate anything. */
+-      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+-                                       MTL_STAGE_DISPATCH);
++      if (cmd->metal.use_pre_gfx) {
++         libkk_write_u32(cmd, kk_grid_1d(1), true,
++                         addr + offsetof(struct poly_heap, bottom), 0);
++      } else {
++         /* Zeroing the allocated index frees everything. Force compute
++          * encoder since this path is only taken by tessellation and unroll
++          * which already force a compute encoder break */
++         mtl_compute_encoder *encoder = cs_get_compute(cmd);
++         kk_cmd_write(cmd, (struct libkk_imm_write){
++                              addr + offsetof(struct poly_heap, bottom), 0});
++
++         /* Ensure heap is set to 0 before we allocate anything. */
++         mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
++                                          MTL_STAGE_DISPATCH);
++      }
+ 
+       cmd->uses_heap = true;
+    }
+@@ -1551,6 +1556,7 @@ static bool
+ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ {
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   bool direct = !data->indirect;
+ 
+    if (unlikely(!kk_convert_to_indirect_draw(cmd, data)))
+       return false;
+@@ -1558,6 +1564,8 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    assert((data->indirect_command.stride % sizeof(uint32_t)) == 0 &&
+           "stride is not aligned");
+ 
++   cmd->metal.use_pre_gfx = direct;
++
+    struct kk_ptr out_draws = kk_pool_alloc(
+       cmd, data->draw_count * sizeof(VkDrawIndexedIndirectCommand), 4u);
+    if (unlikely(!out_draws.gpu))
+@@ -1582,6 +1590,7 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ 
+    libkk_unroll_geometry_struct(cmd, kk_grid_1d(1024 * data->draw_count), true,
+                                 info);
++   cmd->metal.use_pre_gfx = false;
+ 
+    data->prim = u_decomposed_prim(data->prim);
+    /* TODO_KOSMICKRISP Self-contained until we have rodata at the device. */
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 5509318..0b03974 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -16,6 +16,7 @@
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/vk_to_mtl_map.h"
+ 
++#include "util/stack_array.h"
+ #include "vk_cmd_queue.h"
+ 
+ struct kk_commit_data {
+@@ -98,8 +99,18 @@ kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
+    mtl_commit_options *options = mtl_new_commit_options();
+    mtl_commit_options_add_feedback_handler(options, callback, user_data);
+ 
+-   mtl_command_queue_commit(queue->mtl_handle, &cmd->metal.cmd_buf, 1u,
+-                            options);
++   uint32_t split =
++      util_dynarray_num_elements(&cmd->metal.cmd_bufs, mtl_command_buffer *);
++   STACK_ARRAY(mtl_command_buffer *, bufs, split + 1u);
++   uint32_t count = 0u;
++   util_dynarray_foreach(&cmd->metal.cmd_bufs, mtl_command_buffer *, buf) {
++      if (*buf)
++         bufs[count++] = *buf;
++   }
++   bufs[count++] = cmd->metal.cmd_buf;
++
++   mtl_command_queue_commit(queue->mtl_handle, bufs, count, options);
++   STACK_ARRAY_FINISH(bufs);
+    mtl_release(options);
+ }
+ 
