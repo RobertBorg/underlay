@@ -191,6 +191,8 @@ final class App: NSObject, NSApplicationDelegate {
                 if proc.terminationReason == .exit, proc.terminationStatus == Proto.resetExitCode,
                    !self.stopping {
                     self.reboot()
+                } else if proc.terminationReason == .exit, proc.terminationStatus == Proto.diskInUseExitCode {
+                    self.diskInUse()
                 } else {
                     self.vmGone()
                 }
@@ -325,6 +327,23 @@ final class App: NSObject, NSApplicationDelegate {
         control.send(Proto.stop())
         // Give the guest time to power off, then make sure.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.vm?.terminate() }
+    }
+
+    /// Another Underlay is running the guest: bring it forward instead.
+    func diskInUse() {
+        let me = NSRunningApplication.current
+        let other = NSRunningApplication.runningApplications(withBundleIdentifier: me.bundleIdentifier ?? "")
+            .first { $0.processIdentifier != me.processIdentifier }
+        if let other {
+            other.activate()
+        } else {
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.messageText = "The guest is already running"
+            alert.informativeText = "Another program is using the guest's disk. Quit it, then open Underlay again."
+            alert.runModal()
+        }
+        vmGone()
     }
 
     func vmGone() {

@@ -123,7 +123,8 @@ fn lock_disk(path: &Path) -> Result<()> {
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
-            bail!("{} is in use by another VM", path.display());
+            eprintln!("Error: {} is in use by another VM", path.display());
+            std::process::exit(underlay_proto::DISK_IN_USE_EXIT_CODE.into());
         }
         return Err(e).with_context(|| format!("locking {}", path.display()));
     }

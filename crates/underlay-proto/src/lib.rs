@@ -25,6 +25,9 @@ pub const HEADER_LEN: usize = 8;
 /// off, so the app starts it again.
 pub const RESET_EXIT_CODE: u8 = 100;
 
+/// underlayd's exit status when another VM holds the disk.
+pub const DISK_IN_USE_EXIT_CODE: u8 = 101;
+
 /// Largest payload either side sends or accepts.
 pub const MAX_PAYLOAD: usize = 64 * 1024;
 

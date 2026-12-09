@@ -5,6 +5,7 @@ enum Proto {
     static let version: UInt32 = 1
     /// underlayd's exit status when the guest reset itself (underlay-proto).
     static let resetExitCode: Int32 = 100
+    static let diskInUseExitCode: Int32 = 101
     static let headerLength = 8
     static let absMax: Int32 = 32767
 
