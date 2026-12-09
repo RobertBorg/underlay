@@ -281,13 +281,20 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The guest takes the pointer while Underlay is in front (not in a
     /// window, where the pointer has to be able to leave). The Mac's cursor
-    /// waits in the middle of the screen in front.
+    /// waits out of sight (parkingPlace).
     func takePointer() {
         guard !options.windowed, !capture.on,
               let w = (NSApp.keyWindow as? ScreenWindow) ?? windows.values.first, let screen = w.screen else { return }
-        let f = screen.frame
-        capture.begin(park: globalPoint(CGPoint(x: f.midX, y: f.midY)))
-        windows.values.forEach { $0.view.overlay.show(true); $0.invalidateCursorRects(for: $0.view) }
+        capture.begin(park: globalPoint(parkingPlace(on: screen)))
+        windows.values.forEach { $0.view.overlay.show(true); $0.view.refreshCursor() }
+        // A cursor set as the app comes to the front can be lost: set it
+        // again once activation has settled.
+        for delay in [0.1, 0.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.capture.on else { return }
+                self.windows.values.forEach { $0.view.refreshCursor() }
+            }
+        }
     }
 
     /// macOS takes the pointer back, its cursor where the guest's was.
@@ -298,11 +305,27 @@ final class App: NSObject, NSApplicationDelegate {
             w.view.overlay.hotSpot().map { globalPoint(w.convertPoint(toScreen: w.view.convert($0, to: nil))) }
         }
         capture.end(at: point)
-        windows.values.forEach { $0.view.overlay.show(false); $0.invalidateCursorRects(for: $0.view) }
+        windows.values.forEach { $0.view.overlay.show(false); $0.view.refreshCursor() }
     }
 
     /// AppKit's screen coordinates (origin bottom left of the first screen)
     /// to Quartz's (origin top left).
+    /// Where the Mac's cursor waits while the guest has the pointer: behind
+    /// the notch, where the panel has no pixels, so it cannot be seen even
+    /// when macOS shows it again (hiding it is a count macOS also changes,
+    /// and a cursor set while the app comes to the front can be dropped).
+    /// Without a notch, on the right edge, the arrow pointing off screen.
+    func parkingPlace(on screen: NSScreen) -> CGPoint {
+        let f = screen.frame
+        // From the areas' widths, as Screens.notch: their origins are not
+        // reliably in screen coordinates.
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea,
+           let right = screen.auxiliaryTopRightArea, f.width - left.width - right.width > 0 {
+            return CGPoint(x: f.minX + left.width + (f.width - left.width - right.width) / 2, y: f.maxY - 1)
+        }
+        return CGPoint(x: f.maxX - 1, y: f.midY)
+    }
+
     func globalPoint(_ p: CGPoint) -> CGPoint {
         CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - p.y)
     }

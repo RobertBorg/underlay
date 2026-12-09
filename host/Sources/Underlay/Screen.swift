@@ -7,8 +7,15 @@ final class ScreenView: NSView {
     let capture: PointerCapture
     /// The guest's cursor, drawn while the guest owns the pointer.
     let overlay = CursorOverlay()
+    /// A cursor of transparent pixels. An image with a size and no pixels
+    /// can come out as the arrow.
     private let blank: NSCursor = {
-        let image = NSImage(size: NSSize(width: 1, height: 1))
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16, bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = NSSize(width: 16, height: 16)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
         return NSCursor(image: image, hotSpot: .zero)
     }()
 
@@ -48,8 +55,19 @@ final class ScreenView: NSView {
         } else {
             cursor = nil
         }
+        refreshCursor()
+    }
+
+    /// Shows the cursor for who has the pointer now. Hiding the Mac's
+    /// cursor is not enough on its own: macOS shows it again when the app
+    /// leaves the front, so after a trip to macOS the count of hides can be
+    /// short and the parked cursor would show.
+    func refreshCursor() {
         window?.invalidateCursorRects(for: self)
-        if let w = window, w.isKeyWindow, bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil)) {
+        // The parked cursor does not move, so no cursor update would come.
+        if capture.on {
+            blank.set()
+        } else if let w = window, w.isKeyWindow, bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil)) {
             shownCursor.set()
         }
     }
@@ -60,6 +78,8 @@ final class ScreenView: NSView {
     private var shownCursor: NSCursor { capture.on ? blank : cursor ?? blank }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: shownCursor) }
+
+    override func cursorUpdate(with event: NSEvent) { shownCursor.set() }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -74,6 +94,9 @@ final class ScreenView: NSView {
 
     private func move(_ e: NSEvent) {
         if capture.on {
+            // macOS can drop a cursor set while the app was coming to the
+            // front, and the parked cursor never moves to ask again.
+            if NSCursor.current != blank { blank.set() }
             capture.moved(e, scale: Double(window?.backingScaleFactor ?? 2))
         } else {
             input.move(to: convert(e.locationInWindow, from: nil), in: bounds)
