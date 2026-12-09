@@ -78,7 +78,11 @@ signature against the ALARM build system's key in
 `guest/image/archlinuxarm.asc`, replaces the stock kernel with ours,
 installs systemd-boot, and powers off. `image.conf` sets the host name, a
 user, extra packages, or a root SSH key for development images; the
-settings are listed at the top of `guest/image/build-image.sh`.
+settings are listed at the top of `guest/image/build-image.sh`. Images built with a key keep sshd on, the
+shipped one has it off. `builder.img` carries its own copy of that
+script but runs the checkout's, which `dist/build-image.sh` puts in the
+share; it needs rebuilding only for a new kernel or a change to its
+initcpio hooks.
 
 A disk made larger on the Mac grows at the next boot: `systemd-repart`
 extends the root partition and `systemd-growfs` the filesystem.
@@ -109,7 +113,9 @@ The guest's serial console goes to `~/Library/Logs/Underlay/console.log`.
 Settings, with `defaults write io.github.seg6.underlay KEY -int N`: `cpus`
 (default: all but two), `memoryMiB` (half the Mac's memory), `diskGiB`
 (128; the disk only grows). `UNDERLAY_SSH_PORT=2222` in the environment
-forwards that port to the guest's SSH, for development.
+forwards that port to the guest's SSH, for development: images built
+with a key have sshd on; the shipped image, like a fresh Arch install,
+has it off until the user enables it.
 
 On first boot the guest asks for a user name, a password and a time zone
 on the console; that user can use sudo, and root stays locked. Nothing

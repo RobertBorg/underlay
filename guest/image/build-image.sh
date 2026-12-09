@@ -19,8 +19,10 @@
 #   TARBALL_URL=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
 #   ESP_MIB=512
 # With no HOSTNAME, the tarball's stays. With no USERNAME, no user is made
-# (the shipped image has none; underlay-guest makes one on first boot). SSH_KEY is for development images. Root stays
-# locked either way.
+# (the shipped image has none; underlay-guest makes one on first boot).
+# Root stays locked either way. sshd, which the tarball enables, is left
+# enabled only when a key is given (a development image); in the shipped
+# image it is off, as on a fresh Arch install.
 set -eu
 
 log() { echo "underlay-image: $*" > /dev/console; }
@@ -37,7 +39,13 @@ EXTRA_PACKAGES=
 ROOT_SSH_KEY=
 
 mkdir -p /share
-mount -t virtiofs image /share || die "no share tagged image"
+grep -q " /share " /proc/mounts || mount -t virtiofs image /share || die "no share tagged image"
+# The builder's own copy of this script hands over to the checkout's, which
+# dist/build-image.sh puts in the share, so a change here needs no new
+# builder.
+if [ -z "${UNDERLAY_IMAGE_SCRIPT:-}" ] && [ -f /share/build-image.sh ]; then
+    UNDERLAY_IMAGE_SCRIPT=1 exec /bin/sh /share/build-image.sh
+fi
 [ -f /share/image.conf ] && . /share/image.conf
 
 # Network: the VMM's network answers DHCP.
@@ -162,6 +170,11 @@ if [ -n "$ROOT_SSH_KEY" ]; then
     mkdir -p /mnt/root/.ssh
     echo "$ROOT_SSH_KEY" > /mnt/root/.ssh/authorized_keys
     chmod 700 /mnt/root/.ssh
+fi
+if [ -n "$SSH_KEY$ROOT_SSH_KEY" ]; then
+    chr systemctl enable sshd.service >/dev/null 2>&1
+else
+    chr systemctl disable sshd.service >/dev/null 2>&1 || true
 fi
 if [ -x /share/customize.sh ]; then
     log "customizing"

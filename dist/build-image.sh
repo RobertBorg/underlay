@@ -34,6 +34,7 @@ mkdir "$work/share" "$work/share/pkgs"
 cp "$pkgs"/*.pkg.tar.* "$work/share/pkgs/"
 rm -f "$work"/share/pkgs/*-headers-*
 [ -n "$conf" ] && cp -R "$conf"/. "$work/share/"
+cp "$root/guest/image/build-image.sh" "$work/share/build-image.sh"
 
 # No port forwards: the build needs none, and they would clash with a VM
 # already running.
