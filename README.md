@@ -1,17 +1,17 @@
 # underlay
 
-Arch Linux and Hyprland on an M4 Pro MacBook Pro, booted so that
-after the FileVault password the laptop is a Linux laptop. macOS stays
-underneath for power management, drivers and the GPU, and is not seen.
+Arch Linux ARM on an Apple silicon MacBook, booted so that after the
+FileVault password the laptop is a Linux laptop. macOS stays underneath
+for power management, drivers and the GPU, and is not seen.
 
 It is three processes: a Swift app that owns the screen, the input devices
 and the Mac's hardware; `underlayd`, a VMM on libkrun that turns each of
-them into a virtio device; and the guest, ordinary Linux drivers and the
-desktop from [seg6/dotfiles](https://github.com/seg6/dotfiles), unchanged
-but for a package for the guest's host name. The guest offers what any
-Linux laptop does (UPower, a backlight, a lid switch, fprintd), so a shell
-on top needs nothing from this project but a D-Bus service for the notch
-and the host's Wi-Fi.
+them into a virtio device; and the guest, stock Arch Linux ARM with our
+kernel, shipped as a disk image that updates with pacman like any Arch
+machine. The guest offers what any Linux laptop does (UPower, a
+backlight, a lid switch, fprintd), so whatever desktop you install needs
+nothing from this project but a D-Bus service for the notch and the
+host's Wi-Fi.
 
 Nothing here is usable yet.
 
