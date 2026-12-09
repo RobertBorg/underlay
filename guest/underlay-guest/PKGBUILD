@@ -4,7 +4,7 @@
 # No desktop: what to install is the user's choice.
 pkgname=underlay-guest
 pkgver=1
-pkgrel=5
+pkgrel=6
 pkgdesc="Settings for Arch Linux ARM running under Underlay"
 arch=('any')
 url="https://github.com/seg6/underlay"
@@ -18,8 +18,9 @@ source=('50-underlay-mesa.conf'
         'underlay-mesa.sh'
         'firstboot'
         'underlay-firstboot.service'
-        'underlay-esp.service')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'underlay-esp.service'
+        '50-underlay-logind.conf')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 50-underlay-mesa.conf "$pkgdir/etc/environment.d/50-underlay-mesa.conf"
@@ -29,4 +30,5 @@ package() {
   install -Dm755 firstboot "$pkgdir/usr/lib/underlay/firstboot"
   install -Dm644 underlay-firstboot.service "$pkgdir/usr/lib/systemd/system/underlay-firstboot.service"
   install -Dm644 underlay-esp.service "$pkgdir/usr/lib/systemd/system/underlay-esp.service"
+  install -Dm644 50-underlay-logind.conf "$pkgdir/usr/lib/systemd/logind.conf.d/50-underlay.conf"
 }
