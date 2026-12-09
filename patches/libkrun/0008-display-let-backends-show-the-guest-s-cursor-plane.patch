@@ -1,7 +1,7 @@
 From 5ac14d083d9f9ae2466ab1bc3c60b5bdde82329e Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 13:33:25 +0100
-Subject: [PATCH 8/8] display: let backends show the guest's cursor plane
+Subject: [PATCH 8/9] display: let backends show the guest's cursor plane
 
 The cursor queue was never serviced: the guest's cursor commands piled
 up until the queue was full, after which a guest that set a hardware

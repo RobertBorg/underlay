@@ -1,7 +1,7 @@
 From 5bea8582aee03d291f5d3e7354f6d2a0737e804f Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 10:53:04 +0100
-Subject: [PATCH 6/8] display: let backends hold the guest's flush fence until
+Subject: [PATCH 6/9] display: let backends hold the guest's flush fence until
  the frame is shown
 
 A guest that fences its flush and waits on that fence before drawing

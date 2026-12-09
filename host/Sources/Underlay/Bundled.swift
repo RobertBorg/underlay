@@ -77,11 +77,15 @@ enum Bundled {
 
     /// Starts gvproxy on a datagram socket in a private directory. No port
     /// forwards unless asked for: nothing on the Mac reaches into the guest.
+    /// Starts gvproxy listening at `net.sock` in a directory of the app's
+    /// own. The same path each time, so a restarted gvproxy is found by the
+    /// VM's network device again.
     static func startNetwork() throws -> (Process, URL) {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("underlay-\(getpid())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let sock = dir.appendingPathComponent("net.sock")
+        unlink(sock.path)
         let p = Process()
         p.executableURL = gvproxy
         let ssh = ProcessInfo.processInfo.environment["UNDERLAY_SSH_PORT"] ?? "-1"

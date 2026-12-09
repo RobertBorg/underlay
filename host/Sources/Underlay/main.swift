@@ -168,7 +168,7 @@ final class App: NSObject, NSApplicationDelegate {
                     try Bundled.prepareDisk()
                     let (net, sock) = try Bundled.startNetwork()
                     DispatchQueue.main.async {
-                        self?.network = net
+                        self?.watchNetwork(net)
                         self?.startVM(Bundled.underlaydArguments(net: sock) + vmArgs)
                     }
                 } catch {
@@ -277,6 +277,38 @@ final class App: NSObject, NSApplicationDelegate {
             return false
         }
         return true
+    }
+
+    /// Keeps gvproxy running while the guest does: if it exits, a new one
+    /// takes the same socket and the VM's network device reconnects to it.
+    /// Gives up after a few quick failures in a row.
+    func watchNetwork(_ net: Process, failures: Int = 0) {
+        network = net
+        let started = Date()
+        net.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self, self.network === proc, !self.stopping, self.vm?.isRunning == true else { return }
+                let quick = Date().timeIntervalSince(started) < 10
+                let failures = quick ? failures + 1 : 0
+                NSLog("Underlay: gvproxy exited with %d", proc.terminationStatus)
+                guard failures < 5 else {
+                    NSLog("Underlay: gvproxy keeps exiting; the guest has no network")
+                    self.network = nil
+                    return
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(failures)) { [weak self] in
+                    guard let (net, _) = try? Bundled.startNetwork() else {
+                        DispatchQueue.main.async { self?.network = nil }
+                        NSLog("Underlay: could not restart gvproxy")
+                        return
+                    }
+                    DispatchQueue.main.async {
+                        guard let self, !self.stopping, self.vm?.isRunning == true else { net.terminate(); return }
+                        self.watchNetwork(net, failures: failures)
+                    }
+                }
+            }
+        }
     }
 
     /// The guest reset itself: start it again in the same windows.

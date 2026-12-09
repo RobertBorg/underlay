@@ -1,0 +1,184 @@
+From 40430a7be93bde14708351bb28082e85828c1d81 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 13:43:19 +0100
+Subject: [PATCH 9/9] net: drop frames the proxy cannot take, and reconnect
+ when it returns
+
+When the network proxy behind a unixgram backend exited, sending failed
+with ECONNRESET and then EDESTADDRREQ. process_tx returned with the
+guest's descriptor taken off the queue and never given back, so the
+guest's transmit queue stopped for good (the netdev watchdog then
+reports a TX timeout every few seconds) and the guest had no network
+even after a new proxy started.
+
+A frame the backend cannot send for a reason other than a full socket
+is now dropped and completed, as a NIC without link would, with one
+error logged until the backend sends again. A unixgram backend that
+opened its connection itself remembers the proxy's path and connects
+to it again, at most once a second, when sending finds it gone; the
+vfkit magic is sent again so the proxy learns our address. A proxy
+restarted on the same path is then used from the guest's next frame.
+---
+ src/devices/src/virtio/net/unixgram.rs | 61 ++++++++++++++++++++++++--
+ src/devices/src/virtio/net/worker.rs   | 24 +++++++++-
+ 2 files changed, 81 insertions(+), 4 deletions(-)
+
+diff --git a/src/devices/src/virtio/net/unixgram.rs b/src/devices/src/virtio/net/unixgram.rs
+index e5d9c85..28ffbf6 100644
+--- a/src/devices/src/virtio/net/unixgram.rs
++++ b/src/devices/src/virtio/net/unixgram.rs
+@@ -8,6 +8,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+ use std::path::PathBuf;
+ use std::process;
+ use std::sync::atomic::{AtomicU32, Ordering};
++use std::time::{Duration, Instant};
+ 
+ use super::backend::{ConnectError, NetBackend, ReadError, WriteError};
+ use super::write_virtio_net_hdr;
+@@ -37,9 +38,17 @@ const SOCKET_SNDBUF: usize = DEFAULT_SOCKET_BUF_SIZE;
+ 
+ const SOCKET_RCVBUF: usize = DEFAULT_SOCKET_BUF_SIZE;
+ 
++/// How often a backend whose proxy went away tries to reach it again.
++const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
++
+ pub struct Unixgram {
+     fd: OwnedFd,
+     retries: u64,
++    /// The proxy's address and whether it wants the vfkit magic, when this backend opened the
++    /// connection itself and so can open it again.
++    peer: Option<(UnixAddr, bool)>,
++    /// When the proxy was last tried after it went away.
++    last_reconnect: Option<Instant>,
+ }
+ 
+ impl Unixgram {
+@@ -73,7 +82,37 @@ impl Unixgram {
+             };
+         }
+ 
+-        Self { fd, retries: 0 }
++        Self {
++            fd,
++            retries: 0,
++            peer: None,
++            last_reconnect: None,
++        }
++    }
++
++    /// Connects to the proxy again after it went away (a restarted proxy listens on the same
++    /// path), at most once per RECONNECT_INTERVAL. True if connected.
++    fn reconnect(&mut self) -> bool {
++        let Some((addr, magic)) = &self.peer else {
++            return false;
++        };
++        let now = Instant::now();
++        if self
++            .last_reconnect
++            .is_some_and(|t| now.duration_since(t) < RECONNECT_INTERVAL)
++        {
++            return false;
++        }
++        self.last_reconnect = Some(now);
++        if connect(self.fd.as_raw_fd(), addr).is_err() {
++            return false;
++        }
++        if *magic && send(self.fd.as_raw_fd(), &VFKIT_MAGIC, MsgFlags::empty()).is_err() {
++            return false;
++        }
++        info!("reconnected to the network proxy");
++        self.last_reconnect = None;
++        true
+     }
+ 
+     /// Create the backend opening a connection to the userspace network proxy.
+@@ -121,7 +160,9 @@ impl Unixgram {
+             getsockopt(&fd, sockopt::RcvBuf)
+         );
+ 
+-        Ok(Self::new(fd))
++        let mut backend = Self::new(fd);
++        backend.peer = Some((peer_addr, send_vfkit_magic));
++        Ok(backend)
+     }
+ }
+ 
+@@ -145,7 +186,21 @@ impl NetBackend for Unixgram {
+ 
+     /// Try to write a frame to the proxy.
+     fn write_frame(&mut self, hdr_len: usize, buf: &mut [u8]) -> Result<(), WriteError> {
+-        let ret = match send(self.fd.as_raw_fd(), &buf[hdr_len..], MsgFlags::empty()) {
++        let mut sent = send(self.fd.as_raw_fd(), &buf[hdr_len..], MsgFlags::empty());
++        // The proxy went away: its socket is gone (ECONNREFUSED, ENOENT) or the connection with it
++        // (ECONNRESET the first time, then EDESTADDRREQ or ENOTCONN).
++        if matches!(
++            sent,
++            Err(nix::Error::ECONNREFUSED
++                | nix::Error::ECONNRESET
++                | nix::Error::ENOENT
++                | nix::Error::EDESTADDRREQ
++                | nix::Error::ENOTCONN)
++        ) && self.reconnect()
++        {
++            sent = send(self.fd.as_raw_fd(), &buf[hdr_len..], MsgFlags::empty());
++        }
++        let ret = match sent {
+             Ok(ret) => ret,
+             // macOS returns ENOBUFS; Linux returns EAGAIN when the socket buffer is full.
+             #[allow(unreachable_patterns)]
+diff --git a/src/devices/src/virtio/net/worker.rs b/src/devices/src/virtio/net/worker.rs
+index 133e23b..2fea226 100644
+--- a/src/devices/src/virtio/net/worker.rs
++++ b/src/devices/src/virtio/net/worker.rs
+@@ -34,6 +34,8 @@ pub struct NetWorker {
+     tx_frame_buf: [u8; MAX_BUFFER_SIZE],
+     tx_frame_len: usize,
+     tx_has_deferred_frame: bool,
++    /// Frames dropped since the backend last took one.
++    tx_dropped: u64,
+ }
+ 
+ impl NetWorker {
+@@ -86,6 +88,7 @@ impl NetWorker {
+             tx_frame_len: 0,
+             tx_iovec: Vec::with_capacity(QUEUE_SIZE as usize),
+             tx_has_deferred_frame: false,
++            tx_dropped: 0,
+         })
+     }
+ 
+@@ -353,6 +356,13 @@ impl NetWorker {
+             {
+                 Ok(()) => {
+                     self.tx_frame_len = 0;
++                    if self.tx_dropped > 0 {
++                        log::info!(
++                            "network backend is sending again after {} dropped frames",
++                            self.tx_dropped
++                        );
++                        self.tx_dropped = 0;
++                    }
+                     tx_queue
+                         .add_used(&self.mem, head_index, 0)
+                         .map_err(TxError::QueueError)?;
+@@ -383,7 +393,19 @@ impl NetWorker {
+                     break;
+                 }
+                 Err(e @ WriteError::Internal(_) | e @ WriteError::ProcessNotRunning) => {
+-                    return Err(TxError::Backend(e))
++                    // The backend cannot take the frame and waiting will not change that (the
++                    // proxy is gone). Drop it as a NIC with no link would: a descriptor the guest
++                    // never gets back stops its transmit queue for good.
++                    self.tx_frame_len = 0;
++                    tx_queue
++                        .add_used(&self.mem, head_index, 0)
++                        .map_err(TxError::QueueError)?;
++                    raise_irq = true;
++                    if self.tx_dropped == 0 {
++                        log::error!("dropping frames the network backend cannot send: {e:?}");
++                    }
++                    self.tx_dropped += 1;
++                    continue;
+                 }
+             }
+         }
