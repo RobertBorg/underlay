@@ -27,11 +27,13 @@ enum Pace {
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    /// Guest kernel, a raw arm64 Image.
+    /// Guest kernel, a raw arm64 Image, booted directly. Without one the
+    /// VM's EFI firmware boots the disk, as a PC would.
     #[arg(long)]
-    kernel: PathBuf,
-    #[arg(long)]
+    kernel: Option<PathBuf>,
+    #[arg(long, requires = "kernel")]
     initrd: Option<PathBuf>,
+    /// Kernel command line, with --kernel.
     #[arg(long, default_value = "console=hvc0 root=/dev/vda rw rootwait")]
     cmdline: String,
     /// Root disk image.
@@ -224,20 +226,22 @@ fn main() -> Result<()> {
             )?
         };
     }
-    let kernel = cstr(&args.kernel)?;
-    let initrd = args.initrd.as_deref().map(cstr).transpose()?;
-    let cmdline = CString::new(args.cmdline.clone())?;
-    unsafe {
-        k(
-            "krun_set_kernel",
-            krun::krun_set_kernel(
-                ctx,
-                kernel.as_ptr(),
-                krun::KERNEL_FORMAT_RAW,
-                initrd.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-                cmdline.as_ptr(),
-            ),
-        )?;
+    if let Some(kernel) = &args.kernel {
+        let kernel = cstr(kernel)?;
+        let initrd = args.initrd.as_deref().map(cstr).transpose()?;
+        let cmdline = CString::new(args.cmdline.clone())?;
+        unsafe {
+            k(
+                "krun_set_kernel",
+                krun::krun_set_kernel(
+                    ctx,
+                    kernel.as_ptr(),
+                    krun::KERNEL_FORMAT_RAW,
+                    initrd.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                    cmdline.as_ptr(),
+                ),
+            )?;
+        }
     }
     if let Some(console) = &args.console {
         let c = cstr(console)?;
