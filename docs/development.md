@@ -39,10 +39,10 @@ crates build for `aarch64-unknown-linux-gnu`.
 |---|---|---|
 | `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, later the notch, Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock |
 | `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames`, `boot`, `gpu` |
-| `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointer |
+| `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointers, touchpad, the guest's cursor |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel, agent channel |
 | `crates/underlay-probe` | Guest Wayland client the harness drives for frames and latency | not started |
-| `host/` | The Swift app: window, input capture, hardware sources, Touch ID | full-screen window per display, keyboard and pointer |
+| `host/` | The Swift app: window, input capture, hardware sources, Touch ID | full-screen window per display, keyboard, the trackpad raw to the guest, the guest's cursor drawn |
 | `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
 | `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
 | `guest/image` | The image builder: installs Arch Linux ARM and our packages onto a disk, in a VM | builds an image that boots by EFI |
@@ -122,6 +122,20 @@ on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
 Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
 An ad hoc signed build is a new app to macOS each time, so the permission
 has to be given again after rebuilding.
+
+While Underlay is in front the guest owns the pointer. The trackpad goes
+to it raw, as a multitouch touchpad of the trackpad's size ("Underlay
+Touchpad"), so the guest's libinput does motion, tapping, scrolling and
+gestures with the guest's own settings; underlay-guest gives it Apple's
+defaults (two-finger click is a right click, natural scrolling) and
+pairs it with the keyboard for disable-while-typing. Other mice are a
+relative "Underlay Mouse". The Mac's cursor stays still and hidden, and
+the app draws the guest's cursor where the guest puts it; leaving the app
+gives the pointer back to macOS where the guest's cursor was. macOS's own
+trackpad gestures (between Spaces, Mission Control) still work.
+`UNDERLAY_INPUT_LOG=1` logs where pointer events go. In a window
+(`--windowed`, for development) the pointer stays the Mac's, as an
+absolute pointer per display.
 
 Quitting asks the guest's agent to power off, or, in a guest without the
 agent, presses its power button, and waits up to 15 seconds for it before

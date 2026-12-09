@@ -50,6 +50,11 @@ struct Args {
     /// disconnected.
     #[arg(long = "display", default_value = "2560x1440@120")]
     displays: Vec<DisplayMode>,
+    /// Gives the guest a multitouch touchpad of this surface, WIDTHxHEIGHT
+    /// in hundredths of a millimetre, which the app feeds the Mac's
+    /// trackpad to.
+    #[arg(long, value_parser = parse_size)]
+    touchpad: Option<(i32, i32)>,
     /// Network through a vfkit-style unixgram socket (gvproxy -listen-vfkit).
     #[arg(long)]
     net: Option<PathBuf>,
@@ -104,6 +109,13 @@ impl std::str::FromStr for DisplayMode {
             on,
         })
     }
+}
+
+fn parse_size(s: &str) -> Result<(i32, i32), String> {
+    let bad = || format!("{s:?} is not WIDTHxHEIGHT");
+    let (w, h) = s.split_once('x').ok_or_else(bad)?;
+    let p = |v: &str| v.parse::<i32>().ok().filter(|&n| n > 0).ok_or_else(bad);
+    Ok((p(w)?, p(h)?))
 }
 
 fn cstr(p: &Path) -> Result<CString> {
@@ -212,7 +224,7 @@ fn main() -> Result<()> {
             ),
         )?;
     }
-    let inputs = input::add(ctx, args.displays.len() as u8)?;
+    let inputs = input::add(ctx, args.displays.len() as u8, args.touchpad)?;
 
     lock_disk(&args.disk)?;
     let disk = cstr(&args.disk)?;

@@ -9,7 +9,7 @@ use mach2::message::*;
 use mach2::port::{MACH_PORT_NULL, mach_port_t};
 use mach2::traps::mach_task_self;
 use std::ffi::CString;
-use underlay_proto::display::{CURSOR, CURSOR_MAX, DISABLED, FRAME, RING, SURFACES};
+use underlay_proto::display::{CURSOR, CURSOR_MAX, CURSOR_MOVE, DISABLED, FRAME, RING, SURFACES};
 
 #[repr(C)]
 struct SurfacesMsg {
@@ -48,6 +48,14 @@ struct CursorMsg {
     hot_x: u32,
     hot_y: u32,
     pixels: [u8; CURSOR_MAX * CURSOR_MAX * 4],
+}
+
+#[repr(C)]
+struct CursorMoveMsg {
+    header: mach_msg_header_t,
+    scanout: u32,
+    x: i32,
+    y: i32,
 }
 
 /// Surfaces must arrive; a frame that cannot be queued within this is
@@ -191,5 +199,18 @@ impl Sink {
         }
         self.send(&mut *msg, SURFACES_TIMEOUT_MS)
             .map_err(|kr| anyhow::anyhow!("sending scanout {scanout}'s cursor: {kr:#x}"))
+    }
+
+    /// Where the guest put its cursor. A move the app cannot take at once
+    /// is dropped: the next one supersedes it.
+    pub fn cursor_move(&self, scanout: u32, x: i32, y: i32) -> Result<()> {
+        let mut msg = CursorMoveMsg {
+            header: header(self.port, CURSOR_MOVE, size_of::<CursorMoveMsg>(), false),
+            scanout,
+            x,
+            y,
+        };
+        self.send(&mut msg, FRAME_TIMEOUT_MS)
+            .map_err(|kr| anyhow::anyhow!("sending scanout {scanout}'s cursor position: {kr:#x}"))
     }
 }

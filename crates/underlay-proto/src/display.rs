@@ -24,9 +24,11 @@
 //!   then [`CURSOR_MAX`]² pixels of 4 bytes, of which the first `height`
 //!   rows of `width` pixels (no padding) are the image: BGRA, alpha
 //!   premultiplied, in the scanout's pixels. `width` 0 hides the cursor.
-//!   The app shows it as the host's cursor over that scanout; where the
-//!   guest moves it is not sent, since the pointer the guest follows is the
-//!   host's own.
+//!   The app shows it as the host's cursor over that scanout, or, while
+//!   the guest owns the pointer, draws it where [`CURSOR_MOVE`] says.
+//! - `CURSOR_MOVE`: `u32 scanout, i32 x, i32 y`: where the guest put the
+//!   top left of its cursor image, in the scanout's pixels. Sent after
+//!   every `CURSOR` and whenever the guest moves the cursor.
 
 /// IOSurfaces per scanout.
 pub const RING: usize = 3;
@@ -35,6 +37,7 @@ pub const SURFACES: i32 = 0x5501;
 pub const FRAME: i32 = 0x5502;
 pub const DISABLED: i32 = 0x5503;
 pub const CURSOR: i32 = 0x5504;
+pub const CURSOR_MOVE: i32 = 0x5505;
 
 /// The largest cursor side, in pixels; larger images are cropped.
 pub const CURSOR_MAX: usize = 64;

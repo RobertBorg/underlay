@@ -269,6 +269,9 @@ a guest that warps the pointer or confines it does not move the Mac's.
 A compositor that draws its own cursor still works, under a hidden Mac
 cursor.
 
+Decision 12 gives the pointer to the guest; the cursor plane drawn by the
+host stays, now placed where the guest puts it.
+
 ## 11. A guest agent for what no device carries
 
 *2026-12-09*
@@ -296,3 +299,35 @@ both problems in place. The agent is where the D-Bus service of decision
 3 will live.
 
 Revisit if something the agent does gets a standard device.
+
+## 12. The guest owns the pointer
+
+*2026-12-09*
+
+The Mac's trackpad goes to the guest raw: the app turns its touches
+(`NSTouch`, indirect) into a type B multitouch touchpad the size of the
+trackpad, and its Force Touch click into the touchpad's one button, and
+the guest's libinput does the rest. Tapping, scrolling, gestures and
+acceleration then behave as on any Linux laptop and follow the guest's
+settings, rather than macOS's interpretation of the trackpad translated
+into mouse events. Other mice are a relative mouse.
+
+The pointer then lives in the guest, so the Mac's cursor cannot be the
+truth any more. While the app is in front, the Mac's cursor is detached
+from the mouse (`CGAssociateMouseAndMouseCursorPosition`) and hidden, and
+the app draws the guest's cursor plane where the guest moves it: virtio's
+MOVE_CURSOR, forwarded by `underlayd`. That is one Core Animation commit
+after the guest's input handling, not a whole frame of the guest's
+compositor, and the guest redraws nothing when the pointer moves. When
+the app goes to the back, macOS gets the pointer back where the guest's
+cursor was. This replaces the half of decision 10 that kept the Mac's
+pointer as the guest's; the cursor plane, and drawing it on the host,
+stay.
+
+Compositors that do not set the hotspot capability never see a virtio
+cursor plane (DRM hides it from them) and draw the cursor into their
+frames; kernel patch 0102 offers them the plane. Delivery from the app to
+the guest's evdev takes under a millisecond, measured.
+
+Revisit if macOS's own gestures get in the way: they cannot be taken from
+the window server by an app.

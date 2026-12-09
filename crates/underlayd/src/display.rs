@@ -415,7 +415,21 @@ impl Display {
         if let Err(e) = sink.cursor(id, image) {
             log::warn!("{e:#}");
         }
+        if let Some(c) = cursor {
+            self.move_cursor(id, c.x, c.y);
+        }
         Ok(())
+    }
+
+    /// The guest's position is the top left of the cursor plane, which a
+    /// compositor puts left of and above the screen to show the hot spot
+    /// of a cursor at its edge: a negative number in an unsigned field.
+    fn move_cursor(&mut self, id: u32, x: u32, y: u32) {
+        log::trace!("scanout {id}: cursor at {}, {}", x as i32, y as i32);
+        let Some(sink) = &self.sink else { return };
+        if let Err(e) = sink.cursor_move(id, x as i32, y as i32) {
+            log::trace!("{e:#}");
+        }
     }
 
     fn blob_texture(&mut self, b: &krun_display_blob) -> Result<Texture, i32> {
@@ -624,8 +638,8 @@ unsafe extern "C" fn set_cursor(instance: *mut c_void, id: u32, cursor: *const k
     status(unsafe { display(instance) }.set_cursor(id, unsafe { cursor.as_ref() }))
 }
 
-/// The host's pointer is the guest's: the app shows the cursor where the
-/// mouse is, so the guest's moves need no forwarding.
-unsafe extern "C" fn move_cursor(_instance: *mut c_void, _id: u32, _x: u32, _y: u32) -> i32 {
+unsafe extern "C" fn move_cursor(instance: *mut c_void, id: u32, x: u32, y: u32) -> i32 {
+    // SAFETY: as in `display`.
+    unsafe { display(instance) }.move_cursor(id, x, y);
     0
 }

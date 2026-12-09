@@ -7,7 +7,36 @@ enum Evdev {
     static let btnSide: UInt16 = 0x113, btnExtra: UInt16 = 0x114
     static let relHWheel: UInt16 = 0x06, relWheel: UInt16 = 0x08
     static let relWheelHiRes: UInt16 = 0x0b, relHWheelHiRes: UInt16 = 0x0c
+    static let relX: UInt16 = 0x00, relY: UInt16 = 0x01
+    static let absX: UInt16 = 0x00, absY: UInt16 = 0x01
+    static let absMtSlot: UInt16 = 0x2f, absMtPositionX: UInt16 = 0x35, absMtPositionY: UInt16 = 0x36
+    static let absMtTrackingID: UInt16 = 0x39
+    static let btnTouch: UInt16 = 0x14a
     static let report = Proto.Event(type: syn, code: 0, value: 0)
+
+    /// The tool key telling a touchpad's driver how many fingers are down.
+    static func tool(fingers: Int) -> UInt16? {
+        switch fingers {
+        case 0: nil
+        case 1: 0x145 // BTN_TOOL_FINGER
+        case 2: 0x14d // BTN_TOOL_DOUBLETAP
+        case 3: 0x14e // BTN_TOOL_TRIPLETAP
+        case 4: 0x14f // BTN_TOOL_QUADTAP
+        default: 0x148 // BTN_TOOL_QUINTTAP
+        }
+    }
+
+    /// A mouse button by AppKit's number.
+    static func button(_ n: Int) -> UInt16? {
+        switch n {
+        case 0: btnLeft
+        case 1: btnRight
+        case 2: btnMiddle
+        case 3: btnSide
+        case 4: btnExtra
+        default: nil
+        }
+    }
 
     /// macOS virtual key code to Linux KEY_*, for an ANSI or ISO Magic
     /// Keyboard. The guest applies its own layout.
@@ -44,11 +73,31 @@ enum Evdev {
     ]
 }
 
+/// Wheel and two-finger scrolling as high-resolution wheel steps, 120 to a
+/// notch. macOS has already applied natural scrolling.
+struct WheelSteps {
+    private var remainder = (x: 0.0, y: 0.0)
+
+    mutating func events(_ e: NSEvent) -> [Proto.Event] {
+        let perPoint = e.hasPreciseScrollingDeltas ? 120.0 / 12.0 : 120.0
+        remainder.x += e.scrollingDeltaX * perPoint
+        remainder.y += e.scrollingDeltaY * perPoint
+        let hx = remainder.x.rounded(.towardZero), hy = remainder.y.rounded(.towardZero)
+        remainder.x -= hx
+        remainder.y -= hy
+        var events: [Proto.Event] = []
+        if hy != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relWheelHiRes, value: Int32(hy))) }
+        // Linux's horizontal axis points the other way.
+        if hx != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relHWheelHiRes, value: Int32(-hx))) }
+        return events
+    }
+}
+
 /// Turns one window's events into input frames for its scanout.
 final class InputTranslator {
     let scanout: Int
     let send: (UInt8, [Proto.Event]) -> Void
-    private var wheelRemainder = (x: 0.0, y: 0.0)
+    private var wheel = WheelSteps()
     /// Keys the guest has seen go down and not up.
     private var pressed = Set<UInt16>()
 
@@ -101,32 +150,15 @@ final class InputTranslator {
                  .init(type: Evdev.abs, code: 1, value: Int32((fy * Double(Proto.absMax)).rounded()))])
     }
 
+    /// The absolute pointer has the three main buttons only (more would
+    /// make the guest take it for a joystick).
     func button(_ e: NSEvent, down: Bool) {
-        let code: UInt16
-        switch e.buttonNumber {
-        case 0: code = Evdev.btnLeft
-        case 1: code = Evdev.btnRight
-        case 2: code = Evdev.btnMiddle
-        case 3: code = Evdev.btnSide
-        case 4: code = Evdev.btnExtra
-        default: return
-        }
+        guard e.buttonNumber <= 2, let code = Evdev.button(e.buttonNumber) else { return }
         pointer([.init(type: Evdev.key, code: code, value: down ? 1 : 0)])
     }
 
-    /// Wheel and two-finger scrolling as high-resolution wheel steps, 120
-    /// to a notch. macOS has already applied natural scrolling.
     func scroll(_ e: NSEvent) {
-        let perPoint = e.hasPreciseScrollingDeltas ? 120.0 / 12.0 : 120.0
-        wheelRemainder.x += e.scrollingDeltaX * perPoint
-        wheelRemainder.y += e.scrollingDeltaY * perPoint
-        let hx = wheelRemainder.x.rounded(.towardZero), hy = wheelRemainder.y.rounded(.towardZero)
-        wheelRemainder.x -= hx
-        wheelRemainder.y -= hy
-        var events: [Proto.Event] = []
-        if hy != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relWheelHiRes, value: Int32(hy))) }
-        // Linux's horizontal axis points the other way.
-        if hx != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relHWheelHiRes, value: Int32(-hx))) }
+        let events = wheel.events(e)
         if !events.isEmpty { pointer(events) }
     }
 }

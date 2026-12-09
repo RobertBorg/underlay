@@ -61,6 +61,15 @@ final class App: NSObject, NSApplicationDelegate {
     var accessWatch: Timer?
     var keyTap: KeyTap?
     var control: Control!
+    /// The trackpad's surface, which the guest's touchpad is made to match.
+    let trackpadSize = TrackpadSurface.size()
+    lazy var capture: PointerCapture = {
+        let trackpad = trackpadSize.map { size in
+            TrackpadInput(size: size) { [weak self] in self?.control.send(Proto.input(Proto.touchpad, $0)) }
+        }
+        let mouse = MouseInput { [weak self] in self?.control.send(Proto.input(Proto.mouse, $0)) }
+        return PointerCapture(trackpad: trackpad, mouse: mouse)
+    }()
     var display: DisplayChannel!
     var frames = 0
     let framesLock = NSLock()
@@ -102,6 +111,11 @@ final class App: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.windows.values.forEach { $0.view.input.releaseAll() }
+            self?.releasePointer()
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.takePointer()
         }
         // The guest's counter stopped while the Mac slept; its agent sets
         // the clock again.
@@ -166,6 +180,7 @@ final class App: NSObject, NSApplicationDelegate {
             modes[slot] = mode
             args += ["--display", mode.arg + (screens[slot] == nil ? ",off" : "")]
         }
+        if let t = trackpadSize { args += ["--touchpad", "\(t.width)x\(t.height)"] }
         let vmArgs = args + ["--control", control.path, "--display-service", display.name]
         if options.bundled {
             // Unpacking the image on first run takes a while; the screen is
@@ -240,6 +255,35 @@ final class App: NSObject, NSApplicationDelegate {
         }
         if !changes.isEmpty { control.send(Proto.displays(changes)) }
         windows.values.first { $0.screen == NSScreen.main }?.makeKey()
+        if NSApp.isActive { takePointer() }
+    }
+
+    /// The guest takes the pointer while Underlay is in front (not in a
+    /// window, where the pointer has to be able to leave). The Mac's cursor
+    /// waits in the middle of the screen in front.
+    func takePointer() {
+        guard !options.windowed, !capture.on,
+              let w = (NSApp.keyWindow as? ScreenWindow) ?? windows.values.first, let screen = w.screen else { return }
+        let f = screen.frame
+        capture.begin(park: globalPoint(CGPoint(x: f.midX, y: f.midY)))
+        windows.values.forEach { $0.view.overlay.show(true); $0.invalidateCursorRects(for: $0.view) }
+    }
+
+    /// macOS takes the pointer back, its cursor where the guest's was.
+    func releasePointer() {
+        guard capture.on else { return }
+        let latest = windows.values.max { $0.view.overlay.moved < $1.view.overlay.moved }
+        let point = latest.flatMap { w in
+            w.view.overlay.hotSpot().map { globalPoint(w.convertPoint(toScreen: w.view.convert($0, to: nil))) }
+        }
+        capture.end(at: point)
+        windows.values.forEach { $0.view.overlay.show(false); $0.invalidateCursorRects(for: $0.view) }
+    }
+
+    /// AppKit's screen coordinates (origin bottom left of the first screen)
+    /// to Quartz's (origin top left).
+    func globalPoint(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - p.y)
     }
 
     func state(_ slot: Int, _ m: ScreenMode, on: Bool) -> Proto.DisplayState {
@@ -251,10 +295,11 @@ final class App: NSObject, NSApplicationDelegate {
         let input = InputTranslator(scanout: slot) { [weak self] device, events in
             self?.control.send(Proto.input(device, events))
         }
-        let win = ScreenWindow(screen: screen, input: input, covering: !options.windowed)
+        let win = ScreenWindow(screen: screen, input: input, capture: capture, covering: !options.windowed)
         let pacer = Pacer(scanout: UInt32(slot), view: win.view) { [weak self] in self?.control.send($0) }
         pacers[slot] = pacer
-        display.setLayer(win.view.layer!, pacer: pacer, for: UInt32(slot))
+        win.view.overlay.show(capture.on)
+        display.setLayer(win.view.layer!, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         windows[slot] = win
         win.makeKeyAndOrderFront(nil)
     }
@@ -323,7 +368,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// The guest reset itself: start it again in the same windows.
     func reboot() {
         NSLog("Underlay: the guest rebooted")
-        windows.values.forEach { $0.view.setCursor(nil) }
+        windows.values.forEach { $0.view.setCursor(nil); $0.view.overlay.set(image: nil) }
         if network?.isRunning == true { network?.terminate() }
         network = nil
         boot()

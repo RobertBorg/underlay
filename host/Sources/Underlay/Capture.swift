@@ -1,0 +1,309 @@
+// The guest owns the pointer while Underlay is in front: the Mac's trackpad
+// goes to it raw, as a multitouch touchpad its own driver interprets, other
+// mice as a relative mouse, and the Mac's cursor stays put, hidden, while
+// the app draws the guest's cursor where the guest puts it.
+import AppKit
+import IOKit
+
+enum TrackpadSurface {
+    /// The built-in (else the first) trackpad's surface in hundredths of a
+    /// millimetre, from its multitouch driver; nil on a Mac without one.
+    static func size() -> (width: Int, height: Int)? {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"), &it) == KERN_SUCCESS
+        else { return nil }
+        defer { IOObjectRelease(it) }
+        var found: [(builtIn: Bool, size: (Int, Int))] = []
+        while case let s = IOIteratorNext(it), s != 0 {
+            defer { IOObjectRelease(s) }
+            func int(_ key: String) -> Int? {
+                IORegistryEntryCreateCFProperty(s, key as CFString, kCFAllocatorDefault, 0)?
+                    .takeRetainedValue() as? Int
+            }
+            func bool(_ key: String) -> Bool {
+                IORegistryEntryCreateCFProperty(s, key as CFString, kCFAllocatorDefault, 0)?
+                    .takeRetainedValue() as? Bool ?? false
+            }
+            guard let w = int("Sensor Surface Width"), let h = int("Sensor Surface Height"), w > 0, h > 0 else { continue }
+            found.append((bool("MT Built-In"), (w, h)))
+        }
+        return (found.first { $0.builtIn } ?? found.first)?.size
+    }
+}
+
+/// Touches on the trackpad to a type B multitouch touchpad, and its click
+/// (the Force Touch pressure stage) to the touchpad's one button.
+final class TrackpadInput {
+    let size: (width: Int32, height: Int32)
+    let send: ([Proto.Event]) -> Void
+    private var slots: [(identity: NSObject, x: Int32, y: Int32)?] = Array(repeating: nil, count: Proto.touchSlots)
+    private var nextID: Int32 = 0
+    private var count = 0
+    private var single: (x: Int32, y: Int32)?
+    private var pressed = false
+    private var lifted = Date.distantPast
+
+    init(size: (width: Int, height: Int), send: @escaping ([Proto.Event]) -> Void) {
+        self.size = (Int32(size.width), Int32(size.height))
+        self.send = send
+    }
+
+    /// Fingers are on the trackpad now.
+    var active: Bool { count > 0 }
+
+    /// The last finger left within `seconds`: mouse events macOS makes of
+    /// the trackpad (taps, momentum scrolling) can still be coming.
+    func lifted(within seconds: TimeInterval) -> Bool { Date().timeIntervalSince(lifted) < seconds }
+
+    /// Takes the touches on the trackpad now; any not among them has lifted.
+    func update(_ touches: Set<NSTouch>) {
+        var events: [Proto.Event] = []
+        func abs(_ code: UInt16, _ v: Int32) { events.append(.init(type: Evdev.abs, code: code, value: v)) }
+        let identities = touches.map { $0.identity as! NSObject }
+        for (i, s) in slots.enumerated() {
+            guard let s, !identities.contains(where: { $0.isEqual(s.identity) }) else { continue }
+            abs(Evdev.absMtSlot, Int32(i))
+            abs(Evdev.absMtTrackingID, -1)
+            slots[i] = nil
+        }
+        for t in touches {
+            let id = t.identity as! NSObject
+            let x = Int32((t.normalizedPosition.x * Double(size.width)).rounded()).clamped(0, size.width)
+            let y = Int32(((1 - t.normalizedPosition.y) * Double(size.height)).rounded()).clamped(0, size.height)
+            if let i = slots.firstIndex(where: { $0?.identity.isEqual(id) == true }) {
+                guard slots[i]!.x != x || slots[i]!.y != y else { continue }
+                abs(Evdev.absMtSlot, Int32(i))
+                if slots[i]!.x != x { abs(Evdev.absMtPositionX, x) }
+                if slots[i]!.y != y { abs(Evdev.absMtPositionY, y) }
+                slots[i] = (id, x, y)
+            } else if let i = slots.firstIndex(where: { $0 == nil }) {
+                abs(Evdev.absMtSlot, Int32(i))
+                abs(Evdev.absMtTrackingID, nextID)
+                nextID = (nextID + 1) & 0xffff
+                abs(Evdev.absMtPositionX, x)
+                abs(Evdev.absMtPositionY, y)
+                slots[i] = (id, x, y)
+            }
+        }
+        let now = slots.compactMap { $0 }.count
+        if now != count {
+            if (now > 0) != (count > 0) {
+                events.append(.init(type: Evdev.key, code: Evdev.btnTouch, value: now > 0 ? 1 : 0))
+            }
+            let old = Evdev.tool(fingers: count), new = Evdev.tool(fingers: now)
+            if old != new {
+                if let old { events.append(.init(type: Evdev.key, code: old, value: 0)) }
+                if let new { events.append(.init(type: Evdev.key, code: new, value: 1)) }
+            }
+            if now == 0 { lifted = Date() }
+            count = now
+        }
+        // The single-touch axes follow the first finger in the slots.
+        if let first = slots.compactMap({ $0 }).first {
+            if single?.x != first.x { abs(Evdev.absX, first.x) }
+            if single?.y != first.y { abs(Evdev.absY, first.y) }
+            single = (first.x, first.y)
+        }
+        if !events.isEmpty { send(events + [Evdev.report]) }
+    }
+
+    /// The trackpad's pressure stage: 1 is a click, 2 a force click, 0 up.
+    func pressure(stage: Int) {
+        let down = stage >= 1
+        guard down != pressed else { return }
+        pressed = down
+        send([.init(type: Evdev.key, code: Evdev.btnLeft, value: down ? 1 : 0), Evdev.report])
+    }
+
+    /// Lifts every finger and the button: the guest is losing the trackpad.
+    func releaseAll() {
+        pressure(stage: 0)
+        update([])
+    }
+}
+
+/// Mice other than the trackpad, as a relative mouse.
+final class MouseInput {
+    let send: ([Proto.Event]) -> Void
+    private var remainder = (x: 0.0, y: 0.0)
+    private var wheel = WheelSteps()
+    private var pressed = Set<UInt16>()
+
+    init(send: @escaping ([Proto.Event]) -> Void) { self.send = send }
+
+    /// Motion in points, which the guest takes as pixels at `scale`.
+    func move(dx: Double, dy: Double, scale: Double) {
+        remainder.x += dx * scale
+        remainder.y += dy * scale
+        let x = remainder.x.rounded(.towardZero), y = remainder.y.rounded(.towardZero)
+        remainder.x -= x
+        remainder.y -= y
+        var events: [Proto.Event] = []
+        if x != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relX, value: Int32(x))) }
+        if y != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relY, value: Int32(y))) }
+        if !events.isEmpty { send(events + [Evdev.report]) }
+    }
+
+    func button(_ e: NSEvent, down: Bool) {
+        guard let code = Evdev.button(e.buttonNumber) else { return }
+        if down { pressed.insert(code) } else { pressed.remove(code) }
+        send([.init(type: Evdev.key, code: code, value: down ? 1 : 0), Evdev.report])
+    }
+
+    func scroll(_ e: NSEvent) {
+        let events = wheel.events(e)
+        if !events.isEmpty { send(events + [Evdev.report]) }
+    }
+
+    func releaseAll() {
+        guard !pressed.isEmpty else { return }
+        send(pressed.sorted().map { .init(type: Evdev.key, code: $0, value: 0) } + [Evdev.report])
+        pressed.removeAll()
+    }
+}
+
+/// The guest's cursor, drawn over one scanout's frames where the guest
+/// puts it. Fed from the display channel's queue; shown only while the
+/// guest owns the pointer.
+final class CursorOverlay {
+    let layer = CALayer()
+    private let lock = NSLock()
+    private var image: (image: CGImage, hot: CGPoint)?
+    /// Top left of the cursor image, in the scanout's pixels.
+    private(set) var position: CGPoint?
+    private var scanout = CGSize.zero
+    private var shown = false
+    private(set) var moved = Date.distantPast
+
+    init() {
+        layer.anchorPoint = .zero
+        layer.contentsGravity = .resize
+        layer.isHidden = true
+        layer.zPosition = 1
+    }
+
+    func set(scanoutSize: CGSize) { locked { scanout = scanoutSize } }
+    func set(image: (image: CGImage, hot: CGPoint)?) { locked { self.image = image } }
+    func move(x: Int32, y: Int32) { locked { position = CGPoint(x: Int(x), y: Int(y)); moved = Date() } }
+    func show(_ on: Bool) { locked { shown = on } }
+    /// The view changed size: place the cursor again.
+    func relayout() { locked {} }
+
+    /// Where the hot spot is, in the view's coordinates (origin bottom left).
+    func hotSpot() -> CGPoint? {
+        lock.lock(); defer { lock.unlock() }
+        guard let position, let image, let map = mapping() else { return nil }
+        return map(CGPoint(x: position.x + image.hot.x, y: position.y + image.hot.y))
+    }
+
+    private func locked(_ f: () -> Void) {
+        lock.lock()
+        f()
+        let visible = shown && image != nil && position != nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if visible, let image, let position, let map = mapping(), let k = scale() {
+            layer.contents = image.image
+            let size = CGSize(width: CGFloat(image.image.width) * k, height: CGFloat(image.image.height) * k)
+            let top = map(position)
+            layer.frame = CGRect(x: top.x, y: top.y - size.height, width: size.width, height: size.height)
+        }
+        layer.isHidden = !visible
+        CATransaction.commit()
+        lock.unlock()
+    }
+
+    /// Points per scanout pixel, as the frame layer fits the scanout in.
+    private func scale() -> CGFloat? {
+        guard let bounds = layer.superlayer?.bounds, scanout.width > 0, scanout.height > 0 else { return nil }
+        return min(bounds.width / scanout.width, bounds.height / scanout.height)
+    }
+
+    /// Scanout pixels (origin top left) to view points (origin bottom left).
+    private func mapping() -> ((CGPoint) -> CGPoint)? {
+        guard let bounds = layer.superlayer?.bounds, let k = scale() else { return nil }
+        let ox = (bounds.width - scanout.width * k) / 2, oy = (bounds.height - scanout.height * k) / 2
+        return { p in CGPoint(x: ox + p.x * k, y: bounds.height - oy - p.y * k) }
+    }
+}
+
+/// Whether the guest owns the pointer, and where each event goes meanwhile.
+final class PointerCapture {
+    let trackpad: TrackpadInput?
+    let mouse: MouseInput
+    private(set) var on = false
+    private var hidden = false
+    /// Logs where pointer events go (UNDERLAY_INPUT_LOG=1).
+    let log = ProcessInfo.processInfo.environment["UNDERLAY_INPUT_LOG"] == "1"
+
+    init(trackpad: TrackpadInput?, mouse: MouseInput) {
+        self.trackpad = trackpad
+        self.mouse = mouse
+    }
+
+    /// Takes the pointer: the Mac's cursor stays at `park`, hidden, and
+    /// stops following the mouse; events still come, with their motion.
+    func begin(park: CGPoint) {
+        guard !on else { return }
+        on = true
+        CGWarpMouseCursorPosition(park)
+        CGAssociateMouseAndMouseCursorPosition(0)
+        if !hidden { NSCursor.hide(); hidden = true }
+        if log { NSLog("Underlay: the guest has the pointer") }
+    }
+
+    /// Gives the pointer back, the Mac's cursor where the guest's was.
+    func end(at point: CGPoint?) {
+        guard on else { return }
+        on = false
+        trackpad?.releaseAll()
+        mouse.releaseAll()
+        if let point { CGWarpMouseCursorPosition(point) }
+        CGAssociateMouseAndMouseCursorPosition(1)
+        if hidden { NSCursor.unhide(); hidden = false }
+        if log { NSLog("Underlay: macOS has the pointer") }
+    }
+
+    /// Mouse events macOS made of the trackpad: the touches already told
+    /// the guest. Taps and clicks can come just after the last finger lifts.
+    private func fromTrackpad(_ e: NSEvent) -> Bool {
+        guard let trackpad else { return false }
+        return e.subtype == .touch || trackpad.active || trackpad.lifted(within: 0.3)
+    }
+
+    func moved(_ e: NSEvent, scale: Double) {
+        if fromTrackpad(e) { return }
+        mouse.move(dx: e.deltaX, dy: e.deltaY, scale: scale)
+    }
+
+    func button(_ e: NSEvent, down: Bool) {
+        let trackpad = fromTrackpad(e)
+        if log { NSLog("Underlay: button %d %@ from %@ (stage %d)", e.buttonNumber, down ? "down" : "up", trackpad ? "trackpad" : "mouse", e.stage) }
+        if trackpad {
+            // The pressure stage is the trackpad's button; a release always
+            // lets it go, in case its stage 0 never came.
+            if !down { self.trackpad?.pressure(stage: 0) }
+            return
+        }
+        mouse.button(e, down: down)
+    }
+
+    func scroll(_ e: NSEvent) {
+        if let trackpad, trackpad.active || trackpad.lifted(within: 0.3)
+            || (!e.momentumPhase.isEmpty && trackpad.lifted(within: 3)) { return }
+        mouse.scroll(e)
+    }
+
+    func touches(_ e: NSEvent, in view: NSView) {
+        trackpad?.update(e.touches(matching: .touching, in: view))
+    }
+
+    func pressure(_ e: NSEvent) {
+        if log { NSLog("Underlay: pressure stage %d", e.stage) }
+        trackpad?.pressure(stage: e.stage)
+    }
+}
+
+extension Int32 {
+    func clamped(_ lo: Int32, _ hi: Int32) -> Int32 { Swift.min(Swift.max(self, lo), hi) }
+}

@@ -2,7 +2,7 @@
 import Foundation
 
 enum Proto {
-    static let version: UInt32 = 2
+    static let version: UInt32 = 3
     /// underlayd's exit status when the guest reset itself (underlay-proto).
     static let resetExitCode: Int32 = 100
     static let diskInUseExitCode: Int32 = 101
@@ -19,6 +19,7 @@ enum Proto {
     static let frame: Int32 = 0x5502
     static let disabled: Int32 = 0x5503
     static let cursor: Int32 = 0x5504
+    static let cursorMove: Int32 = 0x5505
     static let cursorMax = 64
 
     struct Event {
@@ -29,6 +30,9 @@ enum Proto {
 
     static let keyboard: UInt8 = 0
     static func pointer(_ scanout: Int) -> UInt8 { UInt8(1 + scanout) }
+    static let touchpad: UInt8 = 0x40
+    static let mouse: UInt8 = 0x41
+    static let touchSlots = 10
 
     static func frame(_ kind: Kind, _ payload: Data) -> Data {
         var d = Data(capacity: headerLength + payload.count)

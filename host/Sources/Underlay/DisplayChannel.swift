@@ -19,7 +19,7 @@ final class DisplayChannel {
     private var cursors: [UInt32: CGImage] = [:]
     /// Where each scanout is shown, set from the main thread before frames come.
     private let layersLock = NSLock()
-    private var layers: [UInt32: (layer: CALayer, pacer: Pacer?)] = [:]
+    private var layers: [UInt32: (layer: CALayer, pacer: Pacer?, overlay: CursorOverlay?)] = [:]
     /// Called on the main thread when the guest sets a scanout's cursor
     /// (pixels, with the hot spot) or hides it (nil).
     var onCursor: ((_ scanout: UInt32, _ cursor: (image: CGImage, hot: CGPoint)?) -> Void)?
@@ -37,16 +37,22 @@ final class DisplayChannel {
         }
     }
 
-    func setLayer(_ layer: CALayer?, pacer: Pacer? = nil, for scanout: UInt32) {
+    func setLayer(_ layer: CALayer?, pacer: Pacer? = nil, overlay: CursorOverlay? = nil, for scanout: UInt32) {
         layersLock.lock()
-        layers[scanout] = layer.map { ($0, pacer) }
+        layers[scanout] = layer.map { ($0, pacer, overlay) }
         layersLock.unlock()
     }
 
     private func layer(_ scanout: UInt32) -> (layer: CALayer, pacer: Pacer?)? {
         layersLock.lock()
         defer { layersLock.unlock() }
-        return layers[scanout]
+        return layers[scanout].map { ($0.layer, $0.pacer) }
+    }
+
+    private func overlay(_ scanout: UInt32) -> CursorOverlay? {
+        layersLock.lock()
+        defer { layersLock.unlock() }
+        return layers[scanout]?.overlay
     }
 
     func start() {
@@ -113,6 +119,7 @@ final class DisplayChannel {
                 mach_port_deallocate(mach_task_self_, p)
             }
             let scanout = u32(buf, tail), generation = u32(buf, tail + 4)
+            overlay(scanout)?.set(scanoutSize: CGSize(width: Int(u32(buf, tail + 8)), height: Int(u32(buf, tail + 12))))
             NSLog("display channel: scanout %u is %ux%u (generation %u)", scanout, u32(buf, tail + 8), u32(buf, tail + 12), generation)
             guard surfaces.count == Proto.ring else {
                 NSLog("display channel: scanout %u: could not look up its surfaces", scanout)
@@ -142,6 +149,7 @@ final class DisplayChannel {
             scanouts[scanout] = nil
             shown[scanout] = nil
             cursors[scanout] = nil
+            overlay(scanout)?.set(image: nil)
             if let (layer, _) = layer(scanout) {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -163,7 +171,12 @@ final class DisplayChannel {
                 cursor = (image, hot)
             }
             cursors[scanout] = cursor?.image
+            overlay(scanout)?.set(image: cursor)
             DispatchQueue.main.async { [weak self] in self?.onCursor?(scanout, cursor) }
+        case Proto.cursorMove:
+            let scanout = u32(buf, 24)
+            let x = buf.loadUnaligned(fromByteOffset: 28, as: Int32.self), y = buf.loadUnaligned(fromByteOffset: 32, as: Int32.self)
+            overlay(scanout)?.move(x: x, y: y)
         default:
             NSLog("display channel: unknown message %d", h.msgh_id)
             mach_msg_destroy(UnsafeMutablePointer(mutating: buf.assumingMemoryBound(to: mach_msg_header_t.self)))
