@@ -37,3 +37,31 @@ private API that changes between macOS builds.
 A run without powermetrics is kept and marked unofficial. Revisit if
 spawning `top` with every process listed costs enough to show in the
 baseline (it is about 1% of one core in the smoke runs).
+
+## 3. The platform stops at standard Linux interfaces; the shell is not in scope
+
+*2026-12-09*
+
+A desktop shell is something installed on top of the guest. Building
+shell-specific overrides here would tie the platform to one shell and
+make its targets depend on that shell's cost.
+
+So the platform's contract is what any Linux laptop offers, and nothing
+here names a shell:
+
+- battery and mains through `power_supply` (UPower reads it), the panel
+  through `/sys/class/backlight`, the keyboard light through `leds`, the
+  lid through `SW_LID`, ambient light through IIO;
+- Touch ID through fprintd, so every PAM service has it: `sudo`,
+  `polkit-1`, and any locker (swaylock is the reference);
+- what Linux has no standard device for, the notch rect and the host's
+  Wi-Fi and Bluetooth, from `underlay-agent` over a D-Bus service,
+  `org.underlay.Host`, documented for whichever shell wants it.
+
+The targets change with it. `idle`, `frames` and `gpu` are measured on
+Hyprland with no shell, plus `underlay-probe` for a known static or
+animated surface. A shell's cost is measured on top as a separate number,
+reported but not gating. The Touch ID reference locker is swaylock.
+
+Revisit if a shell needs something from the host that a generic D-Bus
+property or a standard device cannot carry.
