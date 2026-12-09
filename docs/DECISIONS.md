@@ -217,3 +217,35 @@ without the parameter, or `underlayd --pace guest`, keeps the old timer.
 Revisit if the latency suite shows the extra hop costs more than it gains,
 or when the guest's round trip shortens enough that releasing at the vsync
 works.
+
+## 9. The guest is a prebuilt image of stock Arch Linux ARM, booted by EFI
+
+*2026-12-09*
+
+The app ships a disk image rather than building one on the user's Mac.
+Arch rolls: whatever the image holds, one `pacman -Syu` makes it current,
+so a snapshot only has to boot and its age does not matter much. Building
+on first run would mean downloading and installing for minutes before
+anything shows, with more ways to fail, for no gain in freshness that the
+first update does not give anyway.
+
+The image is stock Arch Linux ARM: the official tarball, signature
+checked, with the stock kernel replaced by ours and one settings package.
+Nothing about the desktop is chosen here. It is built inside a VM with the
+same VMM, because macOS has no ext4 or chroot, and the same builder makes
+the development image with extra packages and a key.
+
+It boots through libkrun's embedded EDK2 and systemd-boot from its own
+ESP, not by `underlayd` loading a kernel from the Mac. The kernel then
+belongs to the guest: pacman updates it, mkinitcpio rebuilds its
+initramfs, and nothing on the Mac has to match it. The cost is the
+firmware: about 7.4 s from launch to the login prompt, of which about
+2.8 s comes before the kernel starts. Direct kernel boot stays available
+for kernel work.
+
+The disk is a sparse file with GPT, so it takes the space it uses and can
+be made larger at any time; the guest grows its root partition and
+filesystem at the next boot.
+
+Our packages come with the app for now. Updates to them through a pacman
+repository of our own are for when the app is published.

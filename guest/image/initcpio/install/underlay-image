@@ -1,0 +1,20 @@
+#!/bin/bash
+# mkinitcpio install hook: the tools build-image.sh needs, and the key the
+# tarball must be signed with. UNDERLAY_IMAGE_SRC is guest/image.
+
+build() {
+    local src=${UNDERLAY_IMAGE_SRC:?set UNDERLAY_IMAGE_SRC to guest/image}
+    map add_module virtio_net virtiofs vfat ext4 nls_cp437 nls_iso8859-1
+    map add_binary sfdisk mkfs.fat mkfs.ext4 blkid bsdtar curl gpgv chroot ip
+    add_file "$src/build-image.sh" /usr/bin/underlay-image 755
+    add_file "$src/udhcpc.script" /usr/share/udhcpc/default.script 755
+    gpg --dearmor < "$src/archlinuxarm.asc" > "$BUILDROOT/archlinuxarm.gpg.tmp"
+    add_file "$BUILDROOT/archlinuxarm.gpg.tmp" /etc/underlay/archlinuxarm.gpg 644
+    rm -f "$BUILDROOT/archlinuxarm.gpg.tmp"
+    add_file /etc/ssl/certs/ca-certificates.crt
+    add_runscript
+}
+
+help() {
+    echo "Builds the guest image onto the VM's disk instead of booting."
+}

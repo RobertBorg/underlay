@@ -1,0 +1,161 @@
+#!/bin/ash
+# Builds the guest image: installs Arch Linux ARM onto the VM's empty disk,
+# which then ships as is. Arch rolls, so any image catches up with one
+# `pacman -Syu`; the image only has to boot. Runs in the builder's
+# initramfs, as root, with a virtio-fs share holding:
+#
+#   /share/pkgs/*.pkg.tar.*   our packages (kernel, underlay-guest)
+#   /share/image.conf         optional: settings below, as shell variables
+#   /share/customize.sh       optional: run last, chrooted in the new system,
+#                             with the share at /share (development images)
+#
+# The ALARM build system's key, which signs the tarball, is in the
+# initramfs at /etc/underlay/archlinuxarm.gpg (archlinuxarm.asc here).
+#
+# Settings and their defaults:
+#   DISK=/dev/vda  HOSTNAME=laptop  USERNAME=  PASSWORD_HASH=  SSH_KEY=
+#   EXTRA_PACKAGES=   from the repositories, for development images
+#   ROOT_SSH_KEY=     lets that key log in as root, for development images
+#   TARBALL_URL=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+#   ESP_MIB=512
+# With no USERNAME, no user is made (the shipped image has none; the user
+# is made on first boot). SSH_KEY is for development images. Root stays
+# locked either way.
+set -eu
+
+log() { echo "underlay-image: $*" > /dev/console; }
+die() { log "FAILED: $*"; sleep 2; poweroff -f; }
+
+DISK=/dev/vda
+HOSTNAME=laptop
+USERNAME=
+PASSWORD_HASH=
+SSH_KEY=
+TARBALL_URL=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+ESP_MIB=512
+EXTRA_PACKAGES=
+ROOT_SSH_KEY=
+
+mkdir -p /share
+mount -t virtiofs image /share || die "no share tagged image"
+[ -f /share/image.conf ] && . /share/image.conf
+
+# Network: the VMM's network answers DHCP.
+for i in /sys/class/net/*; do
+    n=${i##*/}; [ "$n" = lo ] && continue
+    ip link set "$n" up
+    udhcpc -q -n -t 10 -i "$n" -s /usr/share/udhcpc/default.script >/dev/null && break
+done
+
+log "partitioning $DISK"
+# GPT: an ESP and a root partition of the discoverable type for arm64, so
+# the root can be found without naming it and grown later.
+sfdisk --quiet --label gpt "$DISK" <<PARTS
+size=${ESP_MIB}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=esp
+type=B921B045-1DF0-41C3-AF44-4C6F280D3FAE, name=root
+PARTS
+ESP=${DISK}1
+ROOT=${DISK}2
+sleep 1
+mkfs.fat -F 32 -n ESP "$ESP" >/dev/null
+mkfs.ext4 -q -L root "$ROOT"
+
+mkdir -p /mnt
+mount "$ROOT" /mnt
+mkdir -p /mnt/boot
+mount "$ESP" /mnt/boot
+
+log "downloading $TARBALL_URL"
+mkdir -p /mnt/var/tmp
+T=/mnt/var/tmp/alarm.tar.gz
+curl -fsSL -o "$T" "$TARBALL_URL"
+curl -fsSL -o "$T.sig" "$TARBALL_URL.sig"
+gpgv --keyring /etc/underlay/archlinuxarm.gpg "$T.sig" "$T" 2>/dev/null || die "bad signature on the tarball"
+
+log "extracting"
+# The stock kernel's files in /boot are left out; its package is dropped
+# from the database below and ours installs into the ESP.
+bsdtar -xpf "$T" -C /mnt --exclude './boot/*' --exclude 'boot/*'
+rm -f "$T" "$T.sig"
+
+for d in proc sys dev run; do mount --rbind /$d /mnt/$d; done
+mkdir -p /mnt/share && mount --bind /share /mnt/share
+resolv=$(readlink /mnt/etc/resolv.conf || true)
+rm -f /mnt/etc/resolv.conf
+cp /etc/resolv.conf /mnt/etc/resolv.conf
+chr() { chroot /mnt /usr/bin/env -i PATH=/usr/bin:/usr/sbin HOME=/root LANG=C.UTF-8 "$@"; }
+
+log "updating"
+chr pacman-key --init >/dev/null
+chr pacman-key --populate archlinuxarm >/dev/null
+# Ours replaces the stock kernel (whose /boot files were never extracted),
+# with the module indexes generated for it.
+if chr pacman -Qq linux-aarch64 >/dev/null 2>&1; then
+    kmods=$(chr pacman -Qlq linux-aarch64 | grep -m1 '^/usr/lib/modules/[^/]*/$')
+    chr pacman -Rdd --noconfirm --noscriptlet linux-aarch64 >/dev/null 2>&1
+    rm -rf "/mnt${kmods:?}"
+fi
+chr pacman -Syu --noconfirm
+chr sh -c 'pacman -U --noconfirm /share/pkgs/*.pkg.tar.*'
+[ -n "$EXTRA_PACKAGES" ] && chr pacman -S --noconfirm --needed $EXTRA_PACKAGES
+chr pacman -Scc --noconfirm >/dev/null
+# pacman-key leaves a gpg-agent running, which would keep /mnt busy.
+chr gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null || true
+
+log "boot loader"
+# systemd-boot, where the firmware looks by default and where bootctl
+# updates it from.
+for d in EFI/BOOT/BOOTAA64.EFI EFI/systemd/systemd-bootaa64.efi; do
+    mkdir -p "/mnt/boot/${d%/*}"
+    cp /mnt/usr/lib/systemd/boot/efi/systemd-bootaa64.efi "/mnt/boot/$d"
+done
+ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
+mkdir -p /mnt/boot/loader/entries
+cat > /mnt/boot/loader/loader.conf <<CONF
+default arch.conf
+timeout 0
+editor no
+CONF
+cat > /mnt/boot/loader/entries/arch.conf <<CONF
+title   Arch Linux ARM
+linux   /Image
+initrd  /initramfs-linux.img
+options root=UUID=$ROOT_UUID rw console=hvc0 quiet
+CONF
+ESP_UUID=$(blkid -s UUID -o value "$ESP")
+cat > /mnt/etc/fstab <<CONF
+UUID=$ROOT_UUID / ext4 rw,relatime,x-systemd.growfs 0 1
+UUID=$ESP_UUID /boot vfat rw,relatime,fmask=0077,dmask=0077 0 2
+CONF
+
+log "system"
+echo "$HOSTNAME" > /mnt/etc/hostname
+chr passwd -l root >/dev/null
+chr sh -c 'id alarm >/dev/null 2>&1 && userdel -r alarm' 2>/dev/null || true
+if [ -n "$USERNAME" ]; then
+    chr useradd -m -G wheel,video,input,audio -s /bin/bash "$USERNAME"
+    [ -n "$PASSWORD_HASH" ] && chr usermod -p "$PASSWORD_HASH" "$USERNAME"
+    if [ -n "$SSH_KEY" ]; then
+        mkdir -p "/mnt/home/$USERNAME/.ssh"
+        echo "$SSH_KEY" > "/mnt/home/$USERNAME/.ssh/authorized_keys"
+        chr chown -R "$USERNAME:$USERNAME" "/home/$USERNAME/.ssh"
+        chmod 700 "/mnt/home/$USERNAME/.ssh"
+    fi
+fi
+if [ -n "$ROOT_SSH_KEY" ]; then
+    mkdir -p /mnt/root/.ssh
+    echo "$ROOT_SSH_KEY" > /mnt/root/.ssh/authorized_keys
+    chmod 700 /mnt/root/.ssh
+fi
+if [ -x /share/customize.sh ]; then
+    log "customizing"
+    chr /share/customize.sh
+fi
+rm -f /mnt/etc/resolv.conf
+[ -n "$resolv" ] && ln -s "$resolv" /mnt/etc/resolv.conf
+
+umount /mnt/share
+rmdir /mnt/share
+umount -R /mnt || { log "unmounting lazily"; umount -R -l /mnt; }
+sync
+log "done"

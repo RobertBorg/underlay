@@ -1,0 +1,8 @@
+#!/usr/bin/ash
+# mkinitcpio runtime hook: build the image, then power off either way.
+
+run_hook() {
+    /usr/bin/underlay-image || echo "underlay-image: FAILED" > /dev/console
+    sync
+    poweroff -f
+}

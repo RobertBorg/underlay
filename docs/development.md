@@ -18,8 +18,12 @@ time.
 vendor/build.sh          # or: vendor/build.sh libkrun, after changing its patches
 dist/dev-build.sh        # underlayd, signed for the hypervisor, and the app
 host/.build/release/Underlay --underlayd target/release/underlayd [--windowed] -- \
-    --kernel Image --initrd initramfs.img --disk root.img --net gvproxy.sock
+    --disk disk.img --net gvproxy.sock
 ```
+
+Without `--kernel` the VM's EFI firmware boots the disk, as a PC would;
+`--kernel Image [--initrd initramfs.img]` boots a kernel directly, for
+kernel work.
 
 The app adds a `--display` per screen, the control socket and the display
 service to `underlayd`'s arguments. Ctrl+Option+Command+Q stops the guest.
@@ -41,15 +45,42 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `host/` | The Swift app: window, input capture, hardware sources, Touch ID | full-screen window per display, keyboard and pointer |
 | `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
 | `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
-| `guest/image` | The mkosi definition of the base image | not started |
+| `guest/image` | The image builder: installs Arch Linux ARM and our packages onto a disk, in a VM | builds an image that boots by EFI |
+| `guest/underlay-guest` | Package: the guest's settings for Underlay (GL through Zink, paced flips, growing the disk) | builds |
 | `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
 | `dist/` | Entitlements, launchd agent, signing | `underlayd`'s entitlements, a development build |
 | `vendor/build.sh` | Builds libkrun, virglrenderer and KosmicKrisp from upstream at pinned commits with `patches/` applied, into `target/vendor/` | builds |
 | `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` | |
 | `docs/` | The documents | |
 
-Changes to the desktop itself go to `seg6/dotfiles` as pull requests, in a
-`guest` package beside `workstation`, never here.
+The guest is stock Arch Linux ARM with our kernel and `underlay-guest`;
+what desktop runs on it is the user's, not this repository's.
+
+## The guest image
+
+The app ships a prebuilt disk image. Arch rolls, so an image only has to
+boot: the first `pacman -Syu` brings it current, kernel included. The
+image is built in a VM, since macOS cannot write ext4 or chroot into
+Linux:
+
+```sh
+# On Arch Linux ARM with linux-underlay, dosfstools and gnupg installed:
+guest/image/make-builder.sh builder.img
+# On the Mac, with the kernel's Image, builder.img, and a directory with
+# the linux-underlay and underlay-guest packages:
+dist/build-image.sh -k Image -i builder.img -p pkgs/ -o disk.img [-c image.conf]
+```
+
+The builder partitions the disk (an ESP and a root partition of the
+discoverable arm64 type), downloads the current ALARM tarball, checks its
+signature against the ALARM build system's key in
+`guest/image/archlinuxarm.asc`, replaces the stock kernel with ours,
+installs systemd-boot, and powers off. `image.conf` sets the host name, a
+user, extra packages, or a root SSH key for development images; the
+settings are listed at the top of `guest/image/build-image.sh`.
+
+A disk made larger on the Mac grows at the next boot: `systemd-repart`
+extends the root partition and `systemd-growfs` the filesystem.
 
 ## The harness
 

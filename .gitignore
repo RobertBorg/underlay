@@ -4,3 +4,8 @@
 /local/
 *.raw
 .DS_Store
+# Package and image build outputs.
+/guest/*/src/
+/guest/*/pkg/
+*.pkg.tar.*
+/guest/image/builder.img
