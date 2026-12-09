@@ -6,6 +6,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
+## Building
+
+The VMM links native libraries built from upstream with this project's
+patches. They need Homebrew's `meson ninja pkgconf llvm lld libepoxy
+vulkan-loader vulkan-headers glslang` and Rust; the script fetches the
+sources at the commits it pins and takes about ten minutes the first
+time.
+
+```sh
+vendor/build.sh          # or: vendor/build.sh libkrun, after changing its patches
+```
+
 ## Layout
 
 The tree is split by where code runs, since the three parts build with
@@ -26,7 +38,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `guest/image` | The mkosi definition of the base image | not started |
 | `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
 | `dist/` | Entitlements, launchd agent, signing | not started |
-| `vendor/libkrun` | libkrun, a pinned fork, as a submodule | not started |
+| `vendor/build.sh` | Builds libkrun, virglrenderer and KosmicKrisp from upstream at pinned commits with `patches/` applied, into `target/vendor/` | builds |
 | `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` | |
 | `docs/` | The documents | |
 
