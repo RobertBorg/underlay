@@ -194,6 +194,9 @@ cargo build --release
 # workload runs for the whole recording and is killed after it.
 ./target/release/underlay-bench frames --label underlay \
     --workload "ssh guest 'timeout 75 es2gears_wayland -fullscreen'"
+# Event to screen, with a terminal focused in the guest.
+./target/release/underlay-bench latency --kind key
+./target/release/underlay-bench latency --kind pointer
 # Analyse a trace again.
 ./target/release/underlay-bench frames --trace local/results/frames-underlay-<time>.csv
 ```
@@ -210,4 +213,5 @@ samples.
 | `frames` | The app records when each guest frame reached a layer and every vsync of its screen (SIGUSR2 starts and stops it); the suite works out which frame each vsync showed: frames shown per second, frame time percentiles, frames replaced unseen, repeated vsyncs, guest flush to app and to vsync. Counts for a gate with a workload and at least a minute |
 | `boot` | Starts the app (or `--command`) and follows the guest's console: seconds to the kernel's first line, to systemd, to getty starting (when the screen shows a login prompt) and to the serial console's prompt (agetty waits a second more on a serial line), then the time to shut down on SIGTERM. Milestones the console does not show (a `quiet` kernel, systemd with `TERM=dumb`) are recorded as missing. Three runs or more count for a gate |
 | `gpu` | Through a command that runs commands in the guest (`--guest "ssh ..."`), with a Hyprland session there: a Vulkan device that is not a CPU (`vulkaninfo`), the compositor's renderer on that device and not a software one (Hyprland's log), and vkcube in the session recorded by `frames`. Counts for a gate with at least a minute |
-| `latency`, `scroll`, `wake`, `soak`, `io`, `net` | not started |
+| `latency` | Posts key presses (`a` and Backspace by turns, into a terminal focused in the guest) or pointer motion at the HID level, with the app in front and its trace on; for each: event to the app sending it, to the guest's answer reaching the host (a frame's flush, or a move of its cursor), and to the vsync after the app committed it. Samples that land while the guest is already drawing are discarded, not credited. Needs the Accessibility permission for the terminal that runs it; 200 samples or more count |
+| `scroll`, `wake`, `soak`, `io`, `net` | not started |

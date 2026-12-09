@@ -177,6 +177,7 @@ final class DisplayChannel {
             let scanout = u32(buf, 24)
             let x = buf.loadUnaligned(fromByteOffset: 28, as: Int32.self), y = buf.loadUnaligned(fromByteOffset: 32, as: Int32.self)
             overlay(scanout)?.move(x: x, y: y)
+            if trace.isOn { trace.cursor(scanout: scanout, recvNs: received, appliedNs: uptimeNs()) }
         default:
             NSLog("display channel: unknown message %d", h.msgh_id)
             mach_msg_destroy(UnsafeMutablePointer(mutating: buf.assumingMemoryBound(to: mach_msg_header_t.self)))

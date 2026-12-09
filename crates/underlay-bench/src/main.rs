@@ -7,6 +7,7 @@ mod drain;
 mod frames;
 mod gpu;
 mod idle;
+mod latency;
 mod meta;
 mod stats;
 
@@ -99,6 +100,23 @@ enum Suite {
         /// The app, by pid or exact name.
         #[arg(long, default_value = "Underlay")]
         app: String,
+    },
+    /// Event to screen: posts key presses or pointer motion at the HID level
+    /// with the app in front and works out when the screen showed the
+    /// guest's answer. For keys, focus a terminal in the guest first.
+    Latency {
+        #[arg(long, value_enum, default_value = "key")]
+        kind: latency::Kind,
+        #[arg(long, default_value_t = 200)]
+        samples: u32,
+        #[arg(long, default_value_t = 150)]
+        interval: u32,
+        #[arg(long, default_value = "underlay")]
+        label: String,
+        #[arg(long, default_value = "Underlay")]
+        app: String,
+        #[arg(long)]
+        trace: Option<PathBuf>,
     },
     /// Frame cadence on the Mac's screens while the guest animates.
     Frames {
@@ -284,6 +302,43 @@ fn main() -> Result<()> {
                 std::fs::copy(&trace, cli.out.join(format!("{stem}.csv")))?;
             }
             report_frames(&result);
+            println!("wrote {}", path.display());
+        }
+        Suite::Latency { kind, samples, interval, label, app, trace } => {
+            let (result, trace) = latency::run(latency::Options {
+                kind,
+                samples,
+                interval_ms: interval,
+                label,
+                app,
+                trace,
+            })?;
+            std::fs::create_dir_all(&cli.out)?;
+            let stem = format!("latency-{}-{}", result.label, result.meta.started_unix);
+            let path = cli.out.join(format!("{stem}.json"));
+            std::fs::write(&path, serde_json::to_vec_pretty(&result)?)?;
+            if trace.parent() != Some(cli.out.as_path()) {
+                std::fs::copy(&trace, cli.out.join(format!("{stem}.csv")))?;
+            }
+            println!(
+                "latency [{}] {:?}, {} posted, {} sent, {} answered, {} busy, {} unanswered{}",
+                result.label,
+                result.kind,
+                result.posted,
+                result.sent,
+                result.answered,
+                result.busy,
+                result.unanswered,
+                if result.official { "" } else { "  — unofficial" }
+            );
+            for (name, s) in [
+                ("to app", &result.to_app_ms),
+                ("to guest", &result.to_guest_answer_ms),
+                ("to vsync", &result.to_vsync_ms),
+            ] {
+                println!("  {name:<9} p50 {:.2} ms  p95 {:.2} ms  max {:.2} ms  (n {})", s.p50, s.p95, s.max, s.n);
+            }
+            print_checks(&result.checks);
             println!("wrote {}", path.display());
         }
     }

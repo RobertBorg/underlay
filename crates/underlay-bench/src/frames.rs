@@ -92,7 +92,7 @@ fn spawn(cmd: &str) -> Result<Child> {
         .with_context(|| format!("starting {cmd}"))
 }
 
-fn signal(pid: u32) -> Result<()> {
+pub(crate) fn signal(pid: u32) -> Result<()> {
     // SAFETY: kill(2) with a pid we looked up.
     if unsafe { libc_kill(pid as i32, 31) } != 0 {
         bail!("SIGUSR2 to {pid}: {}", std::io::Error::last_os_error());
@@ -152,6 +152,8 @@ fn parse(path: &Path) -> Result<Trace> {
                 applied: num(6)?,
             }),
             "v" => vsyncs.entry(num(1)? as u32).or_default().push(num(2)?),
+            // Input, cursor and post rows are the latency suite's.
+            "i" | "c" | "p" => {}
             _ => bail!("{}:{}: unknown row", path.display(), n + 1),
         }
     }

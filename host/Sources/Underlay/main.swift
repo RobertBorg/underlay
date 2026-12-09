@@ -65,9 +65,9 @@ final class App: NSObject, NSApplicationDelegate {
     let trackpadSize = TrackpadSurface.size()
     lazy var capture: PointerCapture = {
         let trackpad = trackpadSize.map { size in
-            TrackpadInput(size: size) { [weak self] in self?.control.send(Proto.input(Proto.touchpad, $0)) }
+            TrackpadInput(size: size) { [weak self] in self?.sendInput(Proto.touchpad, $0) }
         }
-        let mouse = MouseInput { [weak self] in self?.control.send(Proto.input(Proto.mouse, $0)) }
+        let mouse = MouseInput { [weak self] in self?.sendInput(Proto.mouse, $0) }
         return PointerCapture(trackpad: trackpad, mouse: mouse)
     }()
     var display: DisplayChannel!
@@ -291,9 +291,16 @@ final class App: NSObject, NSApplicationDelegate {
                            refreshHz: UInt32(m.hz), widthMM: UInt16(m.widthMM), heightMM: UInt16(m.heightMM))
     }
 
+    /// Every input report to the guest goes through here, so the frame trace
+    /// can note when it left.
+    func sendInput(_ device: UInt8, _ events: [Proto.Event]) {
+        control.send(Proto.input(device, events))
+        if display.trace.isOn { display.trace.input(device: device, sentNs: uptimeNs()) }
+    }
+
     func open(_ slot: Int, on screen: NSScreen) {
         let input = InputTranslator(scanout: slot) { [weak self] device, events in
-            self?.control.send(Proto.input(device, events))
+            self?.sendInput(device, events)
         }
         let win = ScreenWindow(screen: screen, input: input, capture: capture, covering: !options.windowed)
         let pacer = Pacer(scanout: UInt32(slot), view: win.view) { [weak self] in self?.control.send($0) }
