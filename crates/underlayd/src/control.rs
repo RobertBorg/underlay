@@ -11,9 +11,9 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use underlay_proto::{Error, Frame, VERSION};
 
-/// How long a guest left without its app gets to power off, as long as the
-/// app itself waits.
-const ORPHAN_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long the guest gets to power off once asked, as long as the app
+/// itself waits.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub struct Control {
     stream: UnixStream,
@@ -36,8 +36,8 @@ impl Control {
     /// Serves the socket on a thread of its own until the app goes away.
     /// Input goes to `inputs`; a stop request, or the app closing the
     /// socket, powers the guest off: through its agent if it has one, else
-    /// by pressing its power button (writing to `shutdown`). Without the
-    /// app, the process exits if the guest has not within `ORPHAN_GRACE`.
+    /// by pressing its power button (writing to `shutdown`). The process
+    /// exits if the guest has not within `STOP_GRACE`.
     pub fn serve(
         mut self,
         inputs: &'static Inputs,
@@ -49,16 +49,10 @@ impl Control {
         std::thread::Builder::new()
             .name("control".into())
             .spawn(move || {
-                let orphaned = match self.run(inputs, displays, presents, agent) {
-                    Ok(()) => {
-                        log::info!("control: app asked to stop");
-                        false
-                    }
-                    Err(e) => {
-                        log::warn!("control: {e:#}; stopping the guest");
-                        true
-                    }
-                };
+                match self.run(inputs, displays, presents, agent) {
+                    Ok(()) => log::info!("control: app asked to stop"),
+                    Err(e) => log::warn!("control: {e:#}; stopping the guest"),
+                }
                 if agent.power_off() {
                     log::info!("control: asked the agent to power off");
                 } else {
@@ -66,14 +60,13 @@ impl Control {
                     // SAFETY: an 8-byte write to libkrun's shutdown eventfd.
                     unsafe { libc::write(shutdown, one.as_ptr().cast(), one.len()) };
                 }
-                // The app stops a guest that ignores the power button (one
-                // still in its firmware, say) itself; with the app gone,
-                // nothing would, and the VM would keep its disk.
-                if orphaned {
-                    std::thread::sleep(ORPHAN_GRACE);
-                    log::error!("control: the guest did not power off; exiting");
-                    std::process::exit(1);
-                }
+                // A guest that ignores the request (one still in its
+                // firmware, say) is stopped here, as the app would: the app
+                // may be gone, or go after asking, and then nothing would,
+                // and the VM would keep its disk.
+                std::thread::sleep(STOP_GRACE);
+                log::error!("control: the guest did not power off; exiting");
+                std::process::exit(1);
             })
             .expect("spawning the control thread");
     }
