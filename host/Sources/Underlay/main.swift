@@ -72,6 +72,9 @@ final class App: NSObject, NSApplicationDelegate {
         let mouse = MouseInput { [weak self] in self?.sendInput(Proto.mouse, $0) }
         return PointerCapture(trackpad: trackpad, mouse: mouse)
     }()
+    /// The trackpad's contacts with their sizes, for palm rejection in the
+    /// guest; nil without MultitouchSupport (AppKit's touches are used).
+    var multitouch: Multitouch?
     var display: DisplayChannel!
     var frames = 0
     let framesLock = NSLock()
@@ -96,6 +99,14 @@ final class App: NSObject, NSApplicationDelegate {
         }
         display.start()
         boot()
+        if trackpadSize != nil {
+            multitouch = Multitouch { [weak self] contacts in
+                DispatchQueue.main.async {
+                    guard let self, self.capture.on else { return }
+                    self.capture.trackpad?.updateRaw(contacts)
+                }
+            }
+        }
 
         NSApp.setActivationPolicy(.regular)
         if !options.windowed {

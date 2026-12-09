@@ -38,6 +38,8 @@ const REL_HWHEEL_HI_RES: u16 = 0x0c;
 const ABS_X: u8 = 0x00;
 const ABS_Y: u8 = 0x01;
 const ABS_MT_SLOT: u8 = 0x2f;
+const ABS_MT_TOUCH_MAJOR: u8 = 0x30;
+const ABS_MT_TOUCH_MINOR: u8 = 0x31;
 const ABS_MT_POSITION_X: u8 = 0x35;
 const ABS_MT_POSITION_Y: u8 = 0x36;
 const ABS_MT_TRACKING_ID: u8 = 0x39;
@@ -139,6 +141,9 @@ impl InputDevice {
             }),
             (Device::Touchpad, ABS_X | ABS_MT_POSITION_X) => Some(mm(w)),
             (Device::Touchpad, ABS_Y | ABS_MT_POSITION_Y) => Some(mm(h)),
+            // A contact's size, in the same units: libinput tells a palm or
+            // a thumb from a finger by it.
+            (Device::Touchpad, ABS_MT_TOUCH_MAJOR | ABS_MT_TOUCH_MINOR) => Some(mm(w.max(h))),
             (Device::Touchpad, ABS_MT_SLOT) => Some(Axis {
                 min: 0,
                 max: TOUCH_SLOTS - 1,
@@ -209,6 +214,8 @@ impl InputDevice {
                 ABS_MT_SLOT,
                 ABS_MT_POSITION_X,
                 ABS_MT_POSITION_Y,
+                ABS_MT_TOUCH_MAJOR,
+                ABS_MT_TOUCH_MINOR,
                 ABS_MT_TRACKING_ID,
             ]
             .into_iter()
@@ -419,6 +426,8 @@ mod tests {
         let x = d.axis(ABS_MT_POSITION_X).unwrap();
         assert_eq!((x.max, x.res), (12480, 100));
         assert_eq!(d.axis(ABS_MT_SLOT).unwrap().max, TOUCH_SLOTS - 1);
+        let major = d.axis(ABS_MT_TOUCH_MAJOR).unwrap();
+        assert_eq!((major.max, major.res), (12480, 100));
         let mut keys = [0u8; 96];
         d.capabilities(EV_KEY, &mut keys);
         assert!(bit(&keys, BTN_TOOL_QUINTTAP) && bit(&keys, BTN_LEFT) && !bit(&keys, BTN_LEFT + 1));

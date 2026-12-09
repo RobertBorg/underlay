@@ -10,6 +10,7 @@ enum Evdev {
     static let relX: UInt16 = 0x00, relY: UInt16 = 0x01
     static let absX: UInt16 = 0x00, absY: UInt16 = 0x01
     static let absMtSlot: UInt16 = 0x2f, absMtPositionX: UInt16 = 0x35, absMtPositionY: UInt16 = 0x36
+    static let absMtTouchMajor: UInt16 = 0x30, absMtTouchMinor: UInt16 = 0x31
     static let absMtTrackingID: UInt16 = 0x39
     static let btnTouch: UInt16 = 0x14a
     static let report = Proto.Event(type: syn, code: 0, value: 0)

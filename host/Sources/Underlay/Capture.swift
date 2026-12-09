@@ -36,7 +36,7 @@ enum TrackpadSurface {
 final class TrackpadInput {
     let size: (width: Int32, height: Int32)
     let send: ([Proto.Event]) -> Void
-    private var slots: [(identity: NSObject, x: Int32, y: Int32)?] = Array(repeating: nil, count: Proto.touchSlots)
+    private var slots: [(id: AnyHashable, x: Int32, y: Int32, major: Int32, minor: Int32)?] = Array(repeating: nil, count: Proto.touchSlots)
     private var nextID: Int32 = 0
     private var count = 0
     private var single: (x: Int32, y: Int32)?
@@ -55,34 +55,104 @@ final class TrackpadInput {
     /// the trackpad (taps, momentum scrolling) can still be coming.
     func lifted(within seconds: TimeInterval) -> Bool { Date().timeIntervalSince(lifted) < seconds }
 
-    /// Takes the touches on the trackpad now; any not among them has lifted.
+    /// A finger's size when the source gives none (AppKit's touches): what
+    /// libinput takes for a finger, never a palm.
+    static let fingerSize = 9.0
+
+    /// Contacts come from MultitouchSupport, with their sizes; AppKit's
+    /// touches, which have none, are then ignored.
+    private(set) var raw = false
+
+    /// Takes AppKit's touches on the trackpad now, unless raw contacts come.
     func update(_ touches: Set<NSTouch>) {
+        guard !raw else { return }
+        update(touches.map {
+            Contact(id: AnyHashable($0.identity as! NSObject), x: $0.normalizedPosition.x, y: $0.normalizedPosition.y,
+                    major: Self.fingerSize, minor: Self.fingerSize)
+        })
+    }
+
+    /// Takes MultitouchSupport's contacts on the trackpad now.
+    func updateRaw(_ contacts: [Contact]) {
+        if !raw { NSLog("Underlay: trackpad contacts from MultitouchSupport") }
+        raw = true
+        update(contacts)
+    }
+
+    /// The largest axes each contact reached, logged when it lifts (with
+    /// UNDERLAY_INPUT_LOG=1), to see what fingers, thumbs and palms measure.
+    private var peaks: [AnyHashable: (major: Double, minor: Double, moved: Double, start: (x: Int32, y: Int32))] = [:]
+    let log = ProcessInfo.processInfo.environment["UNDERLAY_INPUT_LOG"] == "1"
+
+    /// Palm rejection, from contacts measured on an M4 Pro's trackpad:
+    /// fingers are 10-13 mm by 6-7, a resting palm or thumb base 18-20 by
+    /// 16-17, the side of a hand at the edge 15-16 by 8. A contact past
+    /// these is a palm for its whole life and never reaches the guest.
+    static let palmMajor = 17.0, palmMinor = 12.0
+    static let edge = 1.5, edgeMajor = 13.5
+    private var palms = Set<AnyHashable>()
+
+    private func palm(_ c: Contact, x: Int32) -> Bool {
+        if palms.contains(c.id) { return true }
+        let atEdge = x < Int32(Self.edge * 100) || x > size.width - Int32(Self.edge * 100)
+        guard c.major >= Self.palmMajor || c.minor >= Self.palmMinor || (atEdge && c.major >= Self.edgeMajor)
+        else { return false }
+        palms.insert(c.id)
+        if log { NSLog("Underlay: palm: major %.1f minor %.1f mm at %d", c.major, c.minor, x) }
+        return true
+    }
+
+    /// Takes the contacts on the trackpad now; any not among them has lifted.
+    private func update(_ all: [Contact]) {
+        palms.formIntersection(all.map(\.id))
+        let contacts = all.filter { c in
+            !palm(c, x: Int32((c.x * Double(size.width)).rounded()).clamped(0, size.width))
+        }
         var events: [Proto.Event] = []
         func abs(_ code: UInt16, _ v: Int32) { events.append(.init(type: Evdev.abs, code: code, value: v)) }
-        let identities = touches.map { $0.identity as! NSObject }
+        // Hundredths of a millimetre, the touchpad's units.
+        let largest = Swift.max(size.width, size.height)
+        func units(_ mm: Double) -> Int32 { Int32((mm * 100).rounded()).clamped(0, largest) }
+        let ids = Set(contacts.map(\.id))
         for (i, s) in slots.enumerated() {
-            guard let s, !identities.contains(where: { $0.isEqual(s.identity) }) else { continue }
+            guard let s, !ids.contains(s.id) else { continue }
             abs(Evdev.absMtSlot, Int32(i))
             abs(Evdev.absMtTrackingID, -1)
             slots[i] = nil
+            if log, let p = peaks.removeValue(forKey: s.id) {
+                NSLog("Underlay: contact lifted: major %.1f minor %.1f mm, moved %.1f mm, began at %d,%d",
+                      p.major, p.minor, p.moved, p.start.x, p.start.y)
+            }
         }
-        for t in touches {
-            let id = t.identity as! NSObject
-            let x = Int32((t.normalizedPosition.x * Double(size.width)).rounded()).clamped(0, size.width)
-            let y = Int32(((1 - t.normalizedPosition.y) * Double(size.height)).rounded()).clamped(0, size.height)
-            if let i = slots.firstIndex(where: { $0?.identity.isEqual(id) == true }) {
-                guard slots[i]!.x != x || slots[i]!.y != y else { continue }
+        for c in contacts {
+            let x = Int32((c.x * Double(size.width)).rounded()).clamped(0, size.width)
+            let y = Int32(((1 - c.y) * Double(size.height)).rounded()).clamped(0, size.height)
+            let major = units(c.major), minor = units(Swift.min(c.minor, c.major))
+            if log {
+                var p = peaks[c.id] ?? (0, 0, 0, (x, y))
+                p.major = Swift.max(p.major, c.major)
+                p.minor = Swift.max(p.minor, c.minor)
+                p.moved = Swift.max(p.moved, hypot(Double(x - p.start.x), Double(y - p.start.y)) / 100)
+                peaks[c.id] = p
+            }
+            if let i = slots.firstIndex(where: { $0?.id == c.id }) {
+                let s = slots[i]!
+                guard s.x != x || s.y != y || s.major != major || s.minor != minor else { continue }
                 abs(Evdev.absMtSlot, Int32(i))
-                if slots[i]!.x != x { abs(Evdev.absMtPositionX, x) }
-                if slots[i]!.y != y { abs(Evdev.absMtPositionY, y) }
-                slots[i] = (id, x, y)
+                if s.x != x { abs(Evdev.absMtPositionX, x) }
+                if s.y != y { abs(Evdev.absMtPositionY, y) }
+                if s.major != major { abs(Evdev.absMtTouchMajor, major) }
+                if s.minor != minor { abs(Evdev.absMtTouchMinor, minor) }
+                slots[i] = (c.id, x, y, major, minor)
             } else if let i = slots.firstIndex(where: { $0 == nil }) {
                 abs(Evdev.absMtSlot, Int32(i))
                 abs(Evdev.absMtTrackingID, nextID)
                 nextID = (nextID + 1) & 0xffff
                 abs(Evdev.absMtPositionX, x)
                 abs(Evdev.absMtPositionY, y)
-                slots[i] = (id, x, y)
+                abs(Evdev.absMtTouchMajor, major)
+                abs(Evdev.absMtTouchMinor, minor)
+                slots[i] = (c.id, x, y, major, minor)
             }
         }
         let now = slots.compactMap { $0 }.count
@@ -118,7 +188,7 @@ final class TrackpadInput {
     /// Lifts every finger and the button: the guest is losing the trackpad.
     func releaseAll() {
         pressure(stage: 0)
-        update([])
+        update([Contact]())
     }
 }
 
