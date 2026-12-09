@@ -158,6 +158,10 @@ chr passwd -l root >/dev/null
 chr sh -c 'id alarm >/dev/null 2>&1 && userdel -r alarm' 2>/dev/null || true
 if [ -n "$USERNAME" ]; then
     chr useradd -m -G wheel,video,input,audio -s /bin/bash "$USERNAME"
+    # root is locked: the user administers the system through sudo.
+    chr pacman -S --noconfirm --needed sudo >/dev/null
+    echo "%wheel ALL=(ALL:ALL) ALL" > /mnt/etc/sudoers.d/10-wheel
+    chmod 440 /mnt/etc/sudoers.d/10-wheel
     [ -n "$PASSWORD_HASH" ] && chr usermod -p "$PASSWORD_HASH" "$USERNAME"
     if [ -n "$SSH_KEY" ]; then
         mkdir -p "/mnt/home/$USERNAME/.ssh"
