@@ -148,6 +148,11 @@ agent, presses its power button, and waits up to 15 seconds for it before
 stopping the VM. The agent powers off whatever holds the power key or a
 shutdown inhibitor.
 
+The guest has no sleep of its own: when the Mac sleeps the guest simply
+stops, and the app sets its clock on wake. Suspending from inside the
+guest would reset its virtio devices, which libkrun cannot bring back,
+so `underlay-guest` turns sleep off and suspend requests fail instead.
+
 Sound: the guest has a virtio-snd card (one playback and one capture
 stream) that plays through the Mac's default output, so the Mac's volume
 and output device apply. Like any Arch install the image has no sound
