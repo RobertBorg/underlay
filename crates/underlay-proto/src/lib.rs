@@ -12,11 +12,15 @@
 //!
 //! Everything is little-endian. The Swift side mirrors this file; change
 //! both together and bump [`VERSION`] on any incompatible change.
+//!
+//! A third channel, between `underlayd` and the agent in the guest, is
+//! described in [`agent`].
 
+pub mod agent;
 pub mod display;
 
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -52,6 +56,9 @@ pub enum Kind {
     /// App to VMM: which scanouts have a display, at what mode. A
     /// [`DisplayState`] per scanout that changed.
     Displays = 5,
+    /// App to VMM: the Mac woke from sleep, so the guest's clock is behind.
+    /// No payload.
+    Wake = 6,
 }
 
 impl Kind {
@@ -62,6 +69,7 @@ impl Kind {
             3 => Kind::Shown,
             4 => Kind::Stop,
             5 => Kind::Displays,
+            6 => Kind::Wake,
             _ => return None,
         })
     }
@@ -146,6 +154,7 @@ pub enum Frame {
     },
     Stop,
     Displays(Vec<DisplayState>),
+    Wake,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -156,6 +165,8 @@ pub enum Error {
     UnknownKind(u16),
     UnknownDevice(u8),
     BadPayload(Kind),
+    /// A message on the agent channel of the wrong length for its kind.
+    BadAgentPayload(u16),
 }
 
 impl std::fmt::Display for Error {
@@ -166,6 +177,7 @@ impl std::fmt::Display for Error {
             Error::UnknownKind(k) => write!(f, "unknown frame kind {k}"),
             Error::UnknownDevice(d) => write!(f, "unknown input device {d}"),
             Error::BadPayload(k) => write!(f, "malformed {k:?} payload"),
+            Error::BadAgentPayload(k) => write!(f, "malformed agent message of kind {k}"),
         }
     }
 }
@@ -188,6 +200,7 @@ impl Frame {
             Frame::Shown { .. } => Kind::Shown,
             Frame::Stop => Kind::Stop,
             Frame::Displays(_) => Kind::Displays,
+            Frame::Wake => Kind::Wake,
         }
     }
 
@@ -222,7 +235,7 @@ impl Frame {
                 out.extend_from_slice(&seq.to_le_bytes());
                 out.extend_from_slice(&host_time_ns.to_le_bytes());
             }
-            Frame::Stop => {}
+            Frame::Stop | Frame::Wake => {}
             Frame::Displays(states) => {
                 for d in states {
                     for v in [d.scanout, d.enabled as u32, d.width, d.height, d.refresh_hz] {
@@ -320,6 +333,12 @@ impl Frame {
                     })
                     .collect();
                 Frame::Displays(states)
+            }
+            Kind::Wake => {
+                if !p.is_empty() {
+                    return Err(bad);
+                }
+                Frame::Wake
             }
         };
         Ok((frame, HEADER_LEN + len))

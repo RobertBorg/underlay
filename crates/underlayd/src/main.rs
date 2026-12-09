@@ -5,6 +5,7 @@
 //! set up (see `underlay-proto`). Without them it runs headless, which is
 //! how the harness and development use it.
 
+mod agent;
 mod control;
 mod display;
 mod input;
@@ -238,6 +239,14 @@ fn main() -> Result<()> {
             )?;
         }
     }
+    let agent = agent::Agent::listen()?;
+    let agent_path = cstr(&agent.path)?;
+    unsafe {
+        k(
+            "krun_add_vsock_port",
+            krun::krun_add_vsock_port(ctx, underlay_proto::agent::PORT, agent_path.as_ptr()),
+        )?
+    };
     for share in &args.shares {
         let (tag, path) = share
             .split_once('=')
@@ -286,7 +295,7 @@ fn main() -> Result<()> {
         krun::krun_get_shutdown_eventfd(ctx)
     })?;
     if let Some(control) = control {
-        control.serve(inputs, displays, presents, shutdown);
+        control.serve(inputs, displays, presents, agent, shutdown);
     }
 
     log::info!("starting the guest: {} vCPUs, {} MiB", args.cpus, args.memory);

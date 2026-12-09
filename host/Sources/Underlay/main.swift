@@ -102,6 +102,12 @@ final class App: NSObject, NSApplicationDelegate {
                                                object: nil, queue: .main) { [weak self] _ in
             self?.windows.values.forEach { $0.view.input.releaseAll() }
         }
+        // The guest's counter stopped while the Mac slept; its agent sets
+        // the clock again.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            self?.control.send(Proto.wake())
+        }
         if KeyTap.allowed() {
             let tap = KeyTap(target: { NSApp.keyWindow.flatMap { ($0 as? ScreenWindow)?.view } },
                              chord: { [weak self] in self?.chord($0) == true })

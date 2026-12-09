@@ -190,6 +190,7 @@ unsafe extern "C" {
         events_size: usize,
     ) -> i32;
     pub fn krun_add_disk(ctx: u32, id: *const c_char, path: *const c_char, read_only: bool) -> i32;
+    pub fn krun_add_vsock_port(ctx: u32, port: u32, path: *const c_char) -> i32;
     pub fn krun_add_net_unixgram(
         ctx: u32,
         path: *const c_char,

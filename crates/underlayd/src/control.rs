@@ -1,5 +1,6 @@
 //! The control socket to the app: hello, input, display feedback, stop.
 
+use crate::agent::Agent;
 use crate::display::Displays;
 use crate::input::Inputs;
 use crate::pacing::Presents;
@@ -34,19 +35,21 @@ impl Control {
 
     /// Serves the socket on a thread of its own until the app goes away.
     /// Input goes to `inputs`; a stop request, or the app closing the
-    /// socket, writes to `shutdown` so the guest powers off. Without the
+    /// socket, powers the guest off: through its agent if it has one, else
+    /// by pressing its power button (writing to `shutdown`). Without the
     /// app, the process exits if the guest has not within `ORPHAN_GRACE`.
     pub fn serve(
         mut self,
         inputs: &'static Inputs,
         displays: &'static Displays,
         presents: Option<&'static Presents>,
+        agent: &'static Agent,
         shutdown: RawFd,
     ) {
         std::thread::Builder::new()
             .name("control".into())
             .spawn(move || {
-                let orphaned = match self.run(inputs, displays, presents) {
+                let orphaned = match self.run(inputs, displays, presents, agent) {
                     Ok(()) => {
                         log::info!("control: app asked to stop");
                         false
@@ -56,9 +59,13 @@ impl Control {
                         true
                     }
                 };
-                let one = 1u64.to_ne_bytes();
-                // SAFETY: an 8-byte write to libkrun's shutdown eventfd.
-                unsafe { libc::write(shutdown, one.as_ptr().cast(), one.len()) };
+                if agent.power_off() {
+                    log::info!("control: asked the agent to power off");
+                } else {
+                    let one = 1u64.to_ne_bytes();
+                    // SAFETY: an 8-byte write to libkrun's shutdown eventfd.
+                    unsafe { libc::write(shutdown, one.as_ptr().cast(), one.len()) };
+                }
                 // The app stops a guest that ignores the power button (one
                 // still in its firmware, say) itself; with the app gone,
                 // nothing would, and the VM would keep its disk.
@@ -76,6 +83,7 @@ impl Control {
         inputs: &'static Inputs,
         displays: &'static Displays,
         presents: Option<&'static Presents>,
+        agent: &'static Agent,
     ) -> Result<()> {
         let mut buf = Vec::with_capacity(64 * 1024);
         let mut chunk = [0u8; 16 * 1024];
@@ -120,6 +128,7 @@ impl Control {
                         }
                     }
                     Frame::Displays(states) => displays.update(&states),
+                    Frame::Wake => agent.set_time(),
                     Frame::Stop => return Ok(()),
                 }
             }
