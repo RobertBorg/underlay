@@ -19,8 +19,9 @@ source=('50-underlay-mesa.conf'
         'firstboot'
         'underlay-firstboot.service'
         'underlay-esp.service'
-        '50-underlay-logind.conf')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        '50-underlay-logind.conf'
+        'serial-getty-term.conf')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 50-underlay-mesa.conf "$pkgdir/etc/environment.d/50-underlay-mesa.conf"
@@ -31,4 +32,5 @@ package() {
   install -Dm644 underlay-firstboot.service "$pkgdir/usr/lib/systemd/system/underlay-firstboot.service"
   install -Dm644 underlay-esp.service "$pkgdir/usr/lib/systemd/system/underlay-esp.service"
   install -Dm644 50-underlay-logind.conf "$pkgdir/usr/lib/systemd/logind.conf.d/50-underlay.conf"
+  install -Dm644 serial-getty-term.conf "$pkgdir/usr/lib/systemd/system/serial-getty@hvc0.service.d/50-underlay.conf"
 }
