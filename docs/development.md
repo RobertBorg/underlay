@@ -15,7 +15,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 
 | Path | Contents | State |
 |---|---|---|
-| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle` suite |
+| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | not started |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | not started |
 | `crates/underlay-agent` | Guest service: notch, Wi-Fi and Bluetooth state, power, clipboard | not started |
@@ -48,6 +48,12 @@ sudo ./target/release/underlay-bench idle --label underlay --target underlayd \
     --powermetrics --baseline local/results/idle-native-<time>.json
 ```
 
+```sh
+# Battery, unplugged, one hour: nothing running, then a light workload.
+./target/release/underlay-bench drain --label native
+./target/release/underlay-bench drain --label native --workload ./workload.sh
+```
+
 A run shorter than ten minutes or without powermetrics is marked
 unofficial in its result and in what it prints. Missing data is recorded as
 missing, never as zero: a target that exits mid-run has gaps, not idle
@@ -56,4 +62,5 @@ samples.
 | Suite | State |
 |---|---|
 | `idle` | Host CPU of the target, idle wakeups per process (`top -l -d`, no root), package power and kernel wakeups (`powermetrics`, root) |
-| `drain`, `drain-light`, `frames`, `latency`, `scroll`, `gpu`, `wake`, `boot`, `soak`, `io`, `net` | not started |
+| `drain`, `drain-light` | Battery charge, voltage and amperage from IOKit every minute for an hour, unplugged; refuses to start or continue on mains. `--workload` runs a command each minute and makes it `drain-light` |
+| `frames`, `latency`, `scroll`, `gpu`, `wake`, `boot`, `soak`, `io`, `net` | not started |

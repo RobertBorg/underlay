@@ -2,6 +2,7 @@
 //! file to local/results/ (or --out) and prints its checks.
 
 mod battery;
+mod drain;
 mod idle;
 mod meta;
 mod stats;
@@ -43,6 +44,32 @@ enum Suite {
         #[arg(long)]
         baseline: Option<PathBuf>,
     },
+    /// Battery drain on battery power, idle or with a light workload.
+    Drain {
+        /// Seconds to run; a gate run is 3600.
+        #[arg(long, default_value_t = 3600)]
+        duration: u32,
+        /// Seconds between battery readings, and between workload runs.
+        #[arg(long, default_value_t = 60)]
+        interval: u32,
+        #[arg(long, default_value = "native")]
+        label: String,
+        /// Shell command run once per interval; makes this `drain-light`.
+        #[arg(long)]
+        workload: Option<String>,
+        /// A native drain result with the same workload to judge against.
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+    },
+}
+
+fn read_json(p: Option<PathBuf>) -> Result<Option<serde_json::Value>> {
+    p.map(|p| -> Result<serde_json::Value> {
+        Ok(serde_json::from_slice(
+            &std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?,
+        )?)
+    })
+    .transpose()
 }
 
 fn main() -> Result<()> {
@@ -56,13 +83,7 @@ fn main() -> Result<()> {
             powermetrics,
             baseline,
         } => {
-            let baseline = baseline
-                .map(|p| -> Result<serde_json::Value> {
-                    Ok(serde_json::from_slice(
-                        &std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?,
-                    )?)
-                })
-                .transpose()?;
+            let baseline = read_json(baseline)?;
             let result = idle::run(idle::Options {
                 duration_s: duration,
                 label,
@@ -78,8 +99,73 @@ fn main() -> Result<()> {
             report(&result);
             println!("wrote {}", path.display());
         }
+        Suite::Drain {
+            duration,
+            interval,
+            label,
+            workload,
+            baseline,
+        } => {
+            let result = drain::run(drain::Options {
+                duration_s: duration,
+                interval_s: interval,
+                label,
+                workload,
+                baseline: read_json(baseline)?,
+            })?;
+            std::fs::create_dir_all(&cli.out)?;
+            let path = cli.out.join(format!(
+                "{}-{}-{}.json",
+                result.suite, result.label, result.meta.started_unix
+            ));
+            std::fs::write(&path, serde_json::to_vec_pretty(&result)?)?;
+            report_drain(&result);
+            println!("wrote {}", path.display());
+        }
     }
     Ok(())
+}
+
+fn report_drain(r: &drain::Result_) {
+    let s = &r.summary;
+    println!(
+        "{} [{}] {}s ({}){}",
+        r.suite,
+        r.label,
+        r.duration_s,
+        r.meta.macos.build,
+        if r.official { "" } else { "  — unofficial" }
+    );
+    match (s.drain_mw, s.percent_per_hour) {
+        (Some(mw), Some(pct)) => println!("  drain            {mw:.0} mW  ({pct:.1}%/h)"),
+        _ => println!("  drain            unavailable (no charge or voltage reading)"),
+    }
+    if let Some(p) = &s.power_mw {
+        println!("  instant power    mean {:.0} mW  p95 {:.0} mW", p.mean, p.p95);
+    }
+    if r.workload.is_some() {
+        println!(
+            "  workload         {} runs, {} failed or overran",
+            s.workload_runs, s.workload_failures
+        );
+    }
+    print_checks(&r.checks);
+}
+
+fn print_checks(checks: &[idle::Check]) {
+    for c in checks {
+        let verdict = match c.pass {
+            Some(true) => "PASS",
+            Some(false) => "FAIL",
+            None => "n/a ",
+        };
+        println!(
+            "  [{verdict}] {} {} (value {})",
+            c.name,
+            c.target,
+            c.value.map(|v| format!("{v:.2}")).unwrap_or("-".into())
+        );
+    }
 }
 
 fn report(r: &idle::Result_) {
@@ -119,17 +205,5 @@ fn report(r: &idle::Result_) {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    for c in &r.checks {
-        let verdict = match c.pass {
-            Some(true) => "PASS",
-            Some(false) => "FAIL",
-            None => "n/a ",
-        };
-        println!(
-            "  [{verdict}] {} {} (value {})",
-            c.name,
-            c.target,
-            c.value.map(|v| format!("{v:.2}")).unwrap_or("-".into())
-        );
-    }
+    print_checks(&r.checks);
 }
