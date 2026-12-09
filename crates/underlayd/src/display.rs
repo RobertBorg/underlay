@@ -370,6 +370,16 @@ impl Display {
         let flush_ns = now_ns();
         let s = self.scanout(id)?;
         let index = s.writing.take().ok_or(krun::DISPLAY_ERR_INVALID_PARAM)?;
+        // 2D frames (the console) are XRGB with the X byte usually zero,
+        // which the window would take as fully transparent.
+        let surface = &s.ring[index].surface;
+        let pixels = surface.bytes_per_row() / 4 * s.height as usize;
+        // SAFETY: the surface is locked since `alloc_frame` and holds
+        // `pixels` 4-byte pixels, rows back to back (checked there).
+        let px = unsafe { std::slice::from_raw_parts_mut(surface.base_address().as_ptr().cast::<u32>(), pixels) };
+        for p in px {
+            *p |= 0xff00_0000;
+        }
         // SAFETY: unlocking the lock taken in `alloc_frame`.
         unsafe {
             s.ring[index]

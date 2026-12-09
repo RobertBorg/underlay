@@ -1,7 +1,7 @@
 From 09becf7e44fffcd50f751a29e564ee4376bbdbef Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 10:01:18 +0100
-Subject: [PATCH 4/6] display: let backends show blob scanouts in place
+Subject: [PATCH 4/7] display: let backends show blob scanouts in place
 
 A blob scanout is already in host memory, mapped for the guest, yet the
 GPU device copied every frame of it row by row into a frame from

@@ -1,0 +1,193 @@
+From 083bb726ca5368902c70c7b41767fde726ea05ac Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 13:18:12 +0100
+Subject: [PATCH 7/7] rutabaga: keep non-context 3D resources in a 2D component
+ without GL
+
+A guest offered VIRTIO_GPU_F_VIRGL creates its dumb buffers, the
+console's framebuffer among them, with RESOURCE_CREATE_3D and fills
+them with TRANSFER_TO_HOST_3D. When virglrenderer runs Venus alone
+(VIRGLRENDERER_NO_VIRGL) nothing on the host keeps such a resource:
+creation succeeds, transfers do nothing, and a 2D scanout of it reads
+back zeros, so the console never shows.
+
+Build the 2D component beside virglrenderer in that case and give it
+every RESOURCE_CREATE_3D. Backing, transfers, flushes and unref go to
+whichever component made the resource; context attach and detach skip
+the 2D component's resources, which no context's renderer knows. Blob
+resources, contexts and fences are unchanged.
+---
+ src/rutabaga_gfx/src/rutabaga_core.rs  | 58 ++++++++++++++++++++++----
+ src/rutabaga_gfx/src/rutabaga_utils.rs |  8 ++++
+ 2 files changed, 58 insertions(+), 8 deletions(-)
+
+diff --git a/src/rutabaga_gfx/src/rutabaga_core.rs b/src/rutabaga_gfx/src/rutabaga_core.rs
+index 795c520..7724cbb 100644
+--- a/src/rutabaga_gfx/src/rutabaga_core.rs
++++ b/src/rutabaga_gfx/src/rutabaga_core.rs
+@@ -586,15 +586,40 @@ impl Rutabaga {
+         component.poll_descriptor()
+     }
+ 
+-    /// Creates a resource with the `resource_create_3d` metadata.
++    /// The component that keeps `resource_id`: the 2D component for the
++    /// resources it made beside another default, else the default.
++    fn owner(&self, resource_id: u32) -> RutabagaComponentType {
++        let two_d = RutabagaComponentType::Rutabaga2D;
++        match self.resources.get(&resource_id) {
++            Some(r)
++                if self.default_component != two_d
++                    && r.component_mask == 1 << (two_d as u8)
++                    && self.components.contains_key(&two_d) =>
++            {
++                two_d
++            }
++            _ => self.default_component,
++        }
++    }
++
++    /// Creates a resource with the `resource_create_3d` metadata. With
++    /// virglrenderer running Venus alone, nothing there can keep such a
++    /// resource (the guest's dumb buffers, the console's among them), so the
++    /// 2D component does.
+     pub fn resource_create_3d(
+         &mut self,
+         resource_id: u32,
+         resource_create_3d: ResourceCreate3D,
+     ) -> RutabagaResult<()> {
++        let two_d = RutabagaComponentType::Rutabaga2D;
++        let kind = if self.components.contains_key(&two_d) {
++            two_d
++        } else {
++            self.default_component
++        };
+         let component = self
+             .components
+-            .get_mut(&self.default_component)
++            .get_mut(&kind)
+             .ok_or(RutabagaError::InvalidComponent)?;
+ 
+         if self.resources.contains_key(&resource_id) {
+@@ -612,9 +637,10 @@ impl Rutabaga {
+         resource_id: u32,
+         mut vecs: Vec<RutabagaIovec>,
+     ) -> RutabagaResult<()> {
++        let owner = self.owner(resource_id);
+         let component = self
+             .components
+-            .get_mut(&self.default_component)
++            .get_mut(&owner)
+             .ok_or(RutabagaError::InvalidComponent)?;
+ 
+         let resource = self
+@@ -629,9 +655,10 @@ impl Rutabaga {
+ 
+     /// Detaches any previously attached iovecs from the resource.
+     pub fn detach_backing(&mut self, resource_id: u32) -> RutabagaResult<()> {
++        let owner = self.owner(resource_id);
+         let component = self
+             .components
+-            .get_mut(&self.default_component)
++            .get_mut(&owner)
+             .ok_or(RutabagaError::InvalidComponent)?;
+ 
+         let resource = self
+@@ -646,9 +673,10 @@ impl Rutabaga {
+ 
+     /// Releases guest kernel reference on the resource.
+     pub fn unref_resource(&mut self, resource_id: u32) -> RutabagaResult<()> {
++        let owner = self.owner(resource_id);
+         let component = self
+             .components
+-            .get_mut(&self.default_component)
++            .get_mut(&owner)
+             .ok_or(RutabagaError::InvalidComponent)?;
+ 
+         let resource = self
+@@ -680,9 +708,10 @@ impl Rutabaga {
+         resource_id: u32,
+         transfer: Transfer3D,
+     ) -> RutabagaResult<()> {
++        let owner = self.owner(resource_id);
+         let component = self
+             .components
+-            .get(&self.default_component)
++            .get(&owner)
+             .ok_or(RutabagaError::InvalidComponent)?;
+ 
+         let resource = self
+@@ -704,9 +733,10 @@ impl Rutabaga {
+         transfer: Transfer3D,
+         buf: Option<IoSliceMut>,
+     ) -> RutabagaResult<()> {
++        let owner = self.owner(resource_id);
+         let component = self
+             .components
+-            .get(&self.default_component)
++            .get(&owner)
+             .ok_or(RutabagaError::InvalidComponent)?;
+ 
+         let resource = self
+@@ -718,9 +748,10 @@ impl Rutabaga {
+     }
+ 
+     pub fn resource_flush(&mut self, resource_id: u32) -> RutabagaResult<()> {
++        let owner = self.owner(resource_id);
+         let component = self
+             .components
+-            .get(&self.default_component)
++            .get(&owner)
+             .ok_or(RutabagaError::Unsupported)?;
+ 
+         let resource = self
+@@ -1005,6 +1036,10 @@ impl Rutabaga {
+ 
+     /// Attaches the resource given by `resource_id` to the context given by `ctx_id`.
+     pub fn context_attach_resource(&mut self, ctx_id: u32, resource_id: u32) -> RutabagaResult<()> {
++        // A context's renderer has never heard of a 2D component's resource.
++        if self.owner(resource_id) != self.default_component {
++            return Ok(());
++        }
+         let ctx = self
+             .contexts
+             .get_mut(&ctx_id)
+@@ -1021,6 +1056,9 @@ impl Rutabaga {
+ 
+     /// Detaches the resource given by `resource_id` from the context given by `ctx_id`.
+     pub fn context_detach_resource(&mut self, ctx_id: u32, resource_id: u32) -> RutabagaResult<()> {
++        if self.owner(resource_id) != self.default_component {
++            return Ok(());
++        }
+         let ctx = self
+             .contexts
+             .get_mut(&ctx_id)
+@@ -1281,6 +1319,10 @@ impl RutabagaBuilder {
+                     rutabaga_server_descriptor,
+                 )?;
+                 rutabaga_components.insert(RutabagaComponentType::VirglRenderer, virgl);
++                if !self.virglrenderer_flags.has_virgl() {
++                    let rutabaga_2d = Rutabaga2D::init(fence_handler.clone())?;
++                    rutabaga_components.insert(RutabagaComponentType::Rutabaga2D, rutabaga_2d);
++                }
+ 
+                 push_capset(RUTABAGA_CAPSET_VIRGL);
+                 push_capset(RUTABAGA_CAPSET_VIRGL2);
+diff --git a/src/rutabaga_gfx/src/rutabaga_utils.rs b/src/rutabaga_gfx/src/rutabaga_utils.rs
+index 1377ddc..7f84df2 100644
+--- a/src/rutabaga_gfx/src/rutabaga_utils.rs
++++ b/src/rutabaga_gfx/src/rutabaga_utils.rs
+@@ -364,6 +364,14 @@ const VIRGLRENDERER_DRM: u32 = 1 << 10;
+ #[derive(Copy, Clone)]
+ pub struct VirglRendererFlags(u32);
+ 
++impl VirglRendererFlags {
++    /// Whether virglrenderer runs its GL renderer, which keeps the guest's
++    /// non-context 3D resources.
++    pub fn has_virgl(self) -> bool {
++        self.0 & VIRGLRENDERER_NO_VIRGL == 0
++    }
++}
++
+ impl Default for VirglRendererFlags {
+     fn default() -> VirglRendererFlags {
+         VirglRendererFlags::new()
