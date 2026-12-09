@@ -15,7 +15,10 @@ use crate::{Error, HEADER_LEN, MAX_PAYLOAD, Notch};
 /// The vsock port the agent connects to on the host (CID 2).
 pub const PORT: u32 = 1100;
 
-/// Bumped on every incompatible change to this channel.
+/// Bumped whenever a message is added. Each side sends its own in its hello;
+/// the host answers with the lower of the two, and both then speak that
+/// version, so an older agent in an existing guest keeps working with a
+/// newer host (and the other way round). Version 2 added [`Msg::Notch`].
 pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

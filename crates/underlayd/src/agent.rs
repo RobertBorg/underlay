@@ -18,6 +18,8 @@ pub struct Agent {
     stream: Mutex<Option<UnixStream>>,
     /// The latest notch of each scanout, for an agent that connects later.
     notches: Mutex<BTreeMap<u32, Notch>>,
+    /// The version agreed with the connected agent.
+    version: Mutex<u32>,
 }
 
 impl Agent {
@@ -32,6 +34,7 @@ impl Agent {
             path,
             stream: Mutex::new(None),
             notches: Mutex::new(BTreeMap::new()),
+            version: Mutex::new(0),
         }));
         std::thread::Builder::new()
             .name("agent".into())
@@ -66,21 +69,21 @@ impl Agent {
             Some(m) => bail!("the agent sent {m:?} before hello"),
             None => return Ok(()),
         };
-        if version != agent::VERSION {
-            bail!("the agent speaks protocol {version}, this is {}", agent::VERSION);
+        if version == 0 {
+            bail!("the agent sent version 0");
         }
+        // The lower of the two; an older agent then hears its own version.
+        let version = version.min(agent::VERSION);
         let mut out = Vec::new();
-        Msg::Hello {
-            version: agent::VERSION,
-        }
-        .encode(&mut out);
+        Msg::Hello { version }.encode(&mut out);
         s.write_all(&out)?;
         s.set_read_timeout(None)?;
-        log::info!("agent: connected");
+        log::info!("agent: connected, protocol {version}");
+        *self.version.lock().unwrap() = version;
         *self.stream.lock().unwrap() = Some(s.try_clone()?);
         self.set_time();
         let notches: Vec<Notch> = self.notches.lock().unwrap().values().copied().collect();
-        for n in notches {
+        for n in notches.into_iter().filter(|_| version >= 2) {
             self.send(Msg::Notch(n));
         }
         // Nothing comes from the agent after hello; reading only notices
@@ -117,7 +120,7 @@ impl Agent {
     /// Tells the guest where a scanout's notch is, now and on reconnecting.
     pub fn notch(&self, n: Notch) {
         self.notches.lock().unwrap().insert(n.scanout, n);
-        if self.send(Msg::Notch(n)) {
+        if *self.version.lock().unwrap() >= 2 && self.send(Msg::Notch(n)) {
             log::info!("agent: scanout {} notch {}x{} at {},{}", n.scanout, n.width, n.height, n.x, n.y);
         }
     }

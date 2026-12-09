@@ -69,8 +69,9 @@ fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>) -> Result<()> {
     conn.write_all(&out)?;
     let mut buf = Vec::new();
     match read_msg(&mut conn, &mut buf)? {
-        Some(Msg::Hello { version }) if version == agent::VERSION => {}
-        Some(Msg::Hello { version }) => bail!("the host speaks protocol {version}, this is {}", agent::VERSION),
+        // The host answers with the lower of its version and ours.
+        Some(Msg::Hello { version }) if (1..=agent::VERSION).contains(&version) => {}
+        Some(Msg::Hello { version }) => bail!("the host answered protocol {version}, this is {}", agent::VERSION),
         Some(m) => bail!("the host sent {m:?} before hello"),
         None => return Ok(()),
     }
