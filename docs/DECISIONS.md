@@ -178,6 +178,22 @@ Before this the spike's CPU path, a row copy in libkrun and another into
 a `CGImage`, cost `underlayd` 111% of one core at 120 fps; now 43–56%,
 nearly all of it the guest's own rendering.
 
+Each frame carries what changed since the last one: the guest's damage,
+which survives a page flip with kernel patch 0104. `underlayd` copies only
+that, plus whatever the surface it draws into missed since it last held a
+frame, so a blinking cursor costs a few pixels. WindowServer recomposites
+a layer whenever its contents change, which for one full-screen layer
+meant the whole panel every frame: 0.8 ms of GPU per frame at 120 fps for
+a 40-pixel animation that costs Safari nothing measurable. The app
+therefore shows a scanout as 256-pixel tiles and gives new contents only
+to the tiles a frame changed. The rest stay on an older surface, the
+anchor, which `underlayd` does not draw into while it is shown. The ring
+has four surfaces for that: the newest, the anchor, one WindowServer has
+not let go of yet (it releases a surface a commit stopped showing only at
+the next commit), and one to draw into. The small animation now costs
+WindowServer 0.14 ms a frame; a frame that changes nearly everything costs
+what the single layer did.
+
 Revisit for the zero-copy path (scanout blobs allocated as IOSurfaces) if
 the blit shows up in the `frames` suite, and for pacing: the guest's flip
 is still completed when the blit is, not when the frame is on the panel.

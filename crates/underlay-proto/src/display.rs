@@ -15,10 +15,15 @@
 //!   `IOSurfaceCreateMachPort`), then `u32 scanout, u32 generation,
 //!   u32 width, u32 height`.
 //! - `FRAME`: `u32 scanout, u32 generation, u32 index, u32 dropped,
-//!   u64 seq, u64 flush_ns`. `dropped` counts the guest's frames on this
-//!   scanout that never got a surface; `flush_ns` is when the guest's flush
-//!   reached `underlayd`, on the `CLOCK_UPTIME_RAW` clock (the clock of
-//!   `mach_absolute_time` and Core Animation, in nanoseconds).
+//!   u64 seq, u64 flush_ns, u32 x, u32 y, u32 width, u32 height`.
+//!   `dropped` counts the guest's frames on this scanout that never got a
+//!   surface; `flush_ns` is when the guest's flush reached `underlayd`, on
+//!   the `CLOCK_UPTIME_RAW` clock (the clock of `mach_absolute_time` and
+//!   Core Animation, in nanoseconds). The rectangle, in the scanout's
+//!   pixels, holds everything that changed since the last frame sent: the
+//!   surface holds the whole frame, so the app may keep showing older
+//!   surfaces outside it. The first frame of a generation is to be shown
+//!   whole.
 //! - `DISABLED`: `u32 scanout`. The guest turned the scanout off.
 //! - `CURSOR`: `u32 scanout, u32 width, u32 height, u32 hot_x, u32 hot_y`,
 //!   then [`CURSOR_MAX`]² pixels of 4 bytes, of which the first `height`
@@ -30,8 +35,10 @@
 //!   top left of its cursor image, in the scanout's pixels. Sent after
 //!   every `CURSOR` and whenever the guest moves the cursor.
 
-/// IOSurfaces per scanout.
-pub const RING: usize = 3;
+/// IOSurfaces per scanout: the newest, one the app may still show parts of,
+/// one WindowServer has not let go of yet, and one to draw the next frame
+/// into.
+pub const RING: usize = 4;
 
 pub const SURFACES: i32 = 0x5501;
 pub const FRAME: i32 = 0x5502;

@@ -1,6 +1,7 @@
 // The display channel: underlayd sends each scanout's IOSurfaces once, then
-// which of them holds the newest frame. Frames go straight to a layer's
-// contents, on this channel's queue, without a hop through the main thread.
+// which of them holds the newest frame and what changed. Frames go straight
+// to the tiles that changed, on this channel's queue, without a hop through
+// the main thread.
 import CMach
 import Foundation
 import IOSurface
@@ -16,10 +17,11 @@ final class DisplayChannel {
     private var source: DispatchSourceMachReceive?
     private var scanouts: [UInt32: (generation: UInt32, surfaces: [IOSurface])] = [:]
     private var shown: [UInt32: IOSurface] = [:]
+    private var sizes: [UInt32: (width: Int, height: Int)] = [:]
     private var cursors: [UInt32: CGImage] = [:]
     /// Where each scanout is shown, set from the main thread before frames come.
     private let layersLock = NSLock()
-    private var layers: [UInt32: (layer: CALayer, pacer: Pacer?, overlay: CursorOverlay?)] = [:]
+    private var layers: [UInt32: (tiles: Tiles, pacer: Pacer?, overlay: CursorOverlay?)] = [:]
     /// Called on the main thread when the guest sets a scanout's cursor
     /// (pixels, with the hot spot) or hides it (nil).
     var onCursor: ((_ scanout: UInt32, _ cursor: (image: CGImage, hot: CGPoint)?) -> Void)?
@@ -37,16 +39,21 @@ final class DisplayChannel {
         }
     }
 
-    func setLayer(_ layer: CALayer?, pacer: Pacer? = nil, overlay: CursorOverlay? = nil, for scanout: UInt32) {
+    func setLayer(_ tiles: Tiles?, pacer: Pacer? = nil, overlay: CursorOverlay? = nil, for scanout: UInt32) {
         layersLock.lock()
-        layers[scanout] = layer.map { ($0, pacer, overlay) }
+        layers[scanout] = tiles.map { ($0, pacer, overlay) }
         layersLock.unlock()
+        // A window opened after its scanout's surfaces came still needs the
+        // scanout's size.
+        queue.async { [self] in
+            if let tiles, let size = sizes[scanout] { tiles.configure(width: size.width, height: size.height) }
+        }
     }
 
-    private func layer(_ scanout: UInt32) -> (layer: CALayer, pacer: Pacer?)? {
+    private func layer(_ scanout: UInt32) -> (tiles: Tiles, pacer: Pacer?)? {
         layersLock.lock()
         defer { layersLock.unlock() }
-        return layers[scanout].map { ($0.layer, $0.pacer) }
+        return layers[scanout].map { ($0.tiles, $0.pacer) }
     }
 
     private func overlay(_ scanout: UInt32) -> CursorOverlay? {
@@ -62,8 +69,9 @@ final class DisplayChannel {
         source = s
     }
 
-    /// Writes what each scanout shows to `<dir>/scanout-<n>.png`, and the
-    /// guest's cursor over it to `<dir>/cursor-<n>.png`.
+    /// Writes each scanout's newest frame to `<dir>/scanout-<n>.png`, what
+    /// its tiles show together to `<dir>/tiles-<n>.png`, and the guest's
+    /// cursor over it to `<dir>/cursor-<n>.png`.
     func snapshot(to dir: URL) {
         queue.async { [self] in
             let ctx = CIContext()
@@ -71,6 +79,11 @@ final class DisplayChannel {
                 let image = CIImage(ioSurface: surface)
                 guard let cg = ctx.createCGImage(image, from: image.extent) else { continue }
                 write(cg, to: dir.appendingPathComponent("scanout-\(scanout).png"))
+            }
+            for scanout in shown.keys {
+                if let image = layer(scanout)?.tiles.composite() {
+                    write(image, to: dir.appendingPathComponent("tiles-\(scanout).png"))
+                }
             }
             for (scanout, cursor) in cursors {
                 write(cursor, to: dir.appendingPathComponent("cursor-\(scanout).png"))
@@ -126,17 +139,18 @@ final class DisplayChannel {
                 return
             }
             scanouts[scanout] = (generation, surfaces)
+            let size = (width: Int(u32(buf, tail + 8)), height: Int(u32(buf, tail + 12)))
+            sizes[scanout] = size
+            layer(scanout)?.tiles.configure(width: size.width, height: size.height)
         case Proto.frame:
             let scanout = u32(buf, 24), generation = u32(buf, 28), index = u32(buf, 32)
             let dropped = u32(buf, 36)
             let seq = buf.loadUnaligned(fromByteOffset: 40, as: UInt64.self)
             let flush = buf.loadUnaligned(fromByteOffset: 48, as: UInt64.self)
+            let damage = CGRect(x: Int(u32(buf, 56)), y: Int(u32(buf, 60)), width: Int(u32(buf, 64)), height: Int(u32(buf, 68)))
             guard let s = scanouts[scanout], s.generation == generation, Int(index) < s.surfaces.count,
-                  let (layer, pacer) = layer(scanout) else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.contents = s.surfaces[Int(index)]
-            CATransaction.commit()
+                  let (tiles, pacer) = layer(scanout) else { return }
+            tiles.show(s.surfaces, index: Int(index), damage: damage)
             let applied = uptimeNs()
             pacer?.applied(generation: generation, index: index, seq: seq, at: applied)
             if trace.isOn {
@@ -147,15 +161,11 @@ final class DisplayChannel {
         case Proto.disabled:
             let scanout = u32(buf, 24)
             scanouts[scanout] = nil
+            sizes[scanout] = nil
             shown[scanout] = nil
             cursors[scanout] = nil
             overlay(scanout)?.set(image: nil)
-            if let (layer, _) = layer(scanout) {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer.contents = nil
-                CATransaction.commit()
-            }
+            layer(scanout)?.tiles.clear()
         case Proto.cursor:
             let scanout = u32(buf, 24), width = Int(u32(buf, 28)), height = Int(u32(buf, 32))
             let hot = CGPoint(x: Int(u32(buf, 36)), y: Int(u32(buf, 40)))

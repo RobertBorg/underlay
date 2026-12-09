@@ -19,10 +19,10 @@ use objc2_io_surface::{
 };
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLPixelFormat, MTLResourceOptions, MTLStorageMode, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat, MTLResourceOptions, MTLSize, MTLStorageMode,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_int, c_void};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
@@ -137,7 +137,65 @@ const ROW_ALIGN: usize = 64;
 struct Slot {
     surface: CFRetained<IOSurfaceRef>,
     texture: Texture,
+    /// The frame the surface holds; 0 before its first.
+    seq: u64,
 }
+
+/// A region of a scanout, as `[x0, x1) x [y0, y1)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Region {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+}
+
+impl Region {
+    fn full(width: u32, height: u32) -> Region {
+        Region { x0: 0, y0: 0, x1: width, y1: height }
+    }
+
+    /// The guest's damage, clipped to the scanout; all of it when the guest
+    /// gave none.
+    fn damage(r: Option<&krun_rect>, width: u32, height: u32) -> Region {
+        let Some(r) = r else { return Region::full(width, height) };
+        let x0 = r.x.min(width);
+        let y0 = r.y.min(height);
+        Region { x0, y0, x1: r.x.saturating_add(r.width).min(width), y1: r.y.saturating_add(r.height).min(height) }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn union(self, o: Region) -> Region {
+        if self.is_empty() {
+            return o;
+        }
+        if o.is_empty() {
+            return self;
+        }
+        Region { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
+    }
+}
+
+/// What a surface holding frame `held` needs copied to show the frame after
+/// `last`, which changed `next`: the damage of every frame since `held`, or
+/// `full` when that is not all in `history`.
+fn stale(held: u64, last: u64, history: &VecDeque<(u64, Region)>, full: Region, next: Region) -> Region {
+    if held == 0 {
+        return full;
+    }
+    let covered = held == last || history.front().is_some_and(|&(first, _)| first <= held + 1);
+    if !covered {
+        return full;
+    }
+    history.iter().filter(|&&(seq, _)| seq > held).fold(next, |r, &(_, d)| r.union(d))
+}
+
+/// Frames whose damage is kept: enough to bring any surface of the ring up
+/// to date.
+const DAMAGE_HISTORY: usize = 2 * RING;
 
 struct Scanout {
     width: u32,
@@ -150,6 +208,31 @@ struct Scanout {
     writing: Option<usize>,
     seq: u64,
     dropped: u64,
+    /// What changed in each recent frame, by sequence number.
+    damage: VecDeque<(u64, Region)>,
+    /// What changed in frames dropped since the last one sent.
+    dropped_damage: Option<Region>,
+    /// What changed in frames the app was not told of.
+    unsent: Option<Region>,
+}
+
+impl Scanout {
+    /// What must be copied into `slot` for it to hold the next frame, whose
+    /// own damage is `next`: everything that changed since the frame it
+    /// holds.
+    fn stale(&self, slot: usize, next: Region) -> Region {
+        stale(self.ring[slot].seq, self.seq, &self.damage, Region::full(self.width, self.height), next)
+    }
+
+    /// Records that `slot` now holds the next frame, which changed `damage`.
+    fn wrote(&mut self, slot: usize, damage: Region) {
+        let seq = self.seq + 1;
+        self.ring[slot].seq = seq;
+        self.damage.push_back((seq, damage));
+        while self.damage.len() > DAMAGE_HISTORY {
+            self.damage.pop_front();
+        }
+    }
 }
 
 pub struct Display {
@@ -262,7 +345,7 @@ impl Display {
                 .device
                 .newTextureWithDescriptor_iosurface_plane(&d, &surface, 0)
                 .ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-            ring.push(Slot { surface, texture });
+            ring.push(Slot { surface, texture, seq: 0 });
         }
         self.generation += 1;
         let generation = self.generation;
@@ -285,6 +368,9 @@ impl Display {
             writing: None,
             seq: 0,
             dropped: 0,
+            damage: VecDeque::new(),
+            dropped_damage: None,
+            unsent: None,
         });
         Ok(())
     }
@@ -322,15 +408,26 @@ impl Display {
         }
     }
 
-    /// Sends the frame to the app; its sequence number if it got there.
-    fn publish(&mut self, id: u32, index: usize, flush_ns: u64) -> Option<u64> {
+    /// Sends the frame, which changed `damage`, to the app; its sequence
+    /// number if it got there.
+    fn publish(&mut self, id: u32, index: usize, flush_ns: u64, damage: Region) -> Option<u64> {
         let Ok(s) = self.scanout(id) else { return None };
         s.last = Some(index);
         s.seq += 1;
         let (generation, seq, dropped) = (s.generation, s.seq, s.dropped as u32);
+        // The app may show older surfaces wherever it is not told of a
+        // change, so a frame it missed adds to the next one's damage.
+        let damage = s.unsent.take().map_or(damage, |u| u.union(damage));
+        s.unsent = Some(damage);
+        let rect = [damage.x0, damage.y0, damage.x1 - damage.x0, damage.y1 - damage.y0];
         if let Some(sink) = &self.sink {
-            match sink.frame(id, generation, index as u32, dropped, seq, flush_ns) {
-                Ok(true) => return Some(seq),
+            match sink.frame(id, generation, index as u32, dropped, seq, flush_ns, rect) {
+                Ok(true) => {
+                    if let Ok(s) = self.scanout(id) {
+                        s.unsent = None;
+                    }
+                    return Some(seq);
+                }
                 Ok(false) => log::debug!("scanout {id}: app busy, frame {seq} not queued"),
                 Err(e) => {
                     // The app is gone; the control socket will stop the guest.
@@ -386,7 +483,10 @@ impl Display {
                 .surface
                 .unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut())
         };
-        self.publish(id, index, flush_ns);
+        let full = Region::full(s.width, s.height);
+        s.dropped_damage = None;
+        s.wrote(index, full);
+        self.publish(id, index, flush_ns, full);
         Ok(())
     }
 
@@ -476,30 +576,49 @@ impl Display {
     }
 
     /// True when the frame's flush should wait for the app to show it.
-    fn present_blob(&mut self, id: u32, b: &krun_display_blob) -> Result<bool, i32> {
+    fn present_blob(&mut self, id: u32, b: &krun_display_blob, damage: Option<&krun_rect>) -> Result<bool, i32> {
         let flush_ns = now_ns();
         let source = self.blob_texture(b)?;
         let s = self.scanout(id)?;
         if (s.width, s.height) != (b.width, b.height) {
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
         }
+        let mut changed = Region::damage(damage, s.width, s.height);
+        if let Some(d) = s.dropped_damage.take() {
+            changed = changed.union(d);
+        }
         let Some(index) = Self::free_slot(s) else {
+            s.dropped_damage = Some(changed);
             s.dropped += 1;
             if s.dropped.is_power_of_two() {
                 log::warn!("scanout {id}: no free surface; {} frames dropped", s.dropped);
             }
             return Ok(false);
         };
+        // Only what changed since the surface's frame is copied: a blinking
+        // cursor costs a few pixels, not the whole screen.
+        let copy = s.stale(index, changed);
+        s.wrote(index, changed);
         let target = s.ring[index].texture.clone();
-        let cb = self.queue.commandBuffer().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-        let blit = cb.blitCommandEncoder().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-        // SAFETY: same size and format, checked above.
-        unsafe { blit.copyFromTexture_toTexture(&source, &target) };
-        blit.endEncoding();
-        cb.commit();
-        // The guest may draw into its buffer again as soon as we return.
-        cb.waitUntilCompleted();
-        match (self.publish(id, index, flush_ns), self.presents) {
+        if !copy.is_empty() {
+            let cb = self.queue.commandBuffer().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+            let blit = cb.blitCommandEncoder().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+            let origin = MTLOrigin { x: copy.x0 as usize, y: copy.y0 as usize, z: 0 };
+            let size =
+                MTLSize { width: (copy.x1 - copy.x0) as usize, height: (copy.y1 - copy.y0) as usize, depth: 1 };
+            // SAFETY: same size and format, checked above, and the region
+            // lies within both.
+            unsafe {
+                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    &source, 0, 0, origin, size, &target, 0, 0, origin,
+                )
+            };
+            blit.endEncoding();
+            cb.commit();
+            // The guest may draw into its buffer again as soon as we return.
+            cb.waitUntilCompleted();
+        }
+        match (self.publish(id, index, flush_ns, changed), self.presents) {
             (Some(seq), Some(p)) => {
                 p.pending(id, seq);
                 Ok(true)
@@ -598,11 +717,12 @@ unsafe extern "C" fn present_blob(
     instance: *mut c_void,
     id: u32,
     blob: *const krun_display_blob,
-    _damage: *const krun_rect,
+    damage: *const krun_rect,
 ) -> i32 {
-    // SAFETY: libkrun passes a valid blob description.
-    let blob = unsafe { &*blob };
-    objc2::rc::autoreleasepool(|_| match unsafe { display(instance) }.present_blob(id, blob) {
+    // SAFETY: libkrun passes a valid blob description, and a damage
+    // rectangle or null.
+    let (blob, damage) = unsafe { (&*blob, damage.as_ref()) };
+    objc2::rc::autoreleasepool(|_| match unsafe { display(instance) }.present_blob(id, blob, damage) {
         Ok(true) => krun::DISPLAY_PRESENT_PENDING,
         Ok(false) => 0,
         Err(e) => e,
@@ -652,4 +772,44 @@ unsafe extern "C" fn move_cursor(instance: *mut c_void, id: u32, x: u32, y: u32)
     // SAFETY: as in `display`.
     unsafe { display(instance) }.move_cursor(id, x, y);
     0
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::*;
+
+    fn r(x0: u32, y0: u32, x1: u32, y1: u32) -> Region {
+        Region { x0, y0, x1, y1 }
+    }
+
+    #[test]
+    fn clips_and_defaults_to_full() {
+        assert_eq!(Region::damage(None, 100, 50), r(0, 0, 100, 50));
+        let k = krun_rect { x: 90, y: 40, width: 20, height: 20 };
+        assert_eq!(Region::damage(Some(&k), 100, 50), r(90, 40, 100, 50));
+        assert!(Region::damage(Some(&krun_rect { x: 0, y: 0, width: 0, height: 0 }), 100, 50).is_empty());
+    }
+
+    #[test]
+    fn copies_everything_since_the_surface_s_frame() {
+        let full = r(0, 0, 100, 100);
+        let h: VecDeque<_> = [(1, full), (2, r(0, 0, 10, 10)), (3, r(50, 50, 60, 60))].into();
+        let next = r(20, 20, 30, 30);
+        // Never written: all of it.
+        assert_eq!(stale(0, 3, &h, full, next), full);
+        // Holds frame 1: frames 2, 3 and the next.
+        assert_eq!(stale(1, 3, &h, full, next), r(0, 0, 60, 60));
+        // Holds frame 2: frame 3 and the next.
+        assert_eq!(stale(2, 3, &h, full, next), r(20, 20, 60, 60));
+        // Holds the newest: only the next.
+        assert_eq!(stale(3, 3, &h, full, next), next);
+    }
+
+    #[test]
+    fn falls_back_to_full_past_the_history() {
+        let full = r(0, 0, 100, 100);
+        let h: VecDeque<_> = [(5, r(0, 0, 1, 1)), (6, r(0, 0, 1, 1))].into();
+        assert_eq!(stale(3, 6, &h, full, r(0, 0, 1, 1)), full);
+        assert_eq!(stale(4, 6, &h, full, r(0, 0, 1, 1)), r(0, 0, 1, 1));
+    }
 }

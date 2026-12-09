@@ -361,7 +361,7 @@ final class App: NSObject, NSApplicationDelegate {
         let pacer = Pacer(scanout: UInt32(slot), view: win.view) { [weak self] in self?.control.send($0) }
         pacers[slot] = pacer
         win.view.overlay.show(capture.on)
-        display.setLayer(win.view.layer!, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
+        display.setLayer(win.view.tiles, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         windows[slot] = win
         win.makeKeyAndOrderFront(nil)
     }

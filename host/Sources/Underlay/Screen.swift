@@ -7,6 +7,8 @@ final class ScreenView: NSView {
     let capture: PointerCapture
     /// The guest's cursor, drawn while the guest owns the pointer.
     let overlay = CursorOverlay()
+    /// The guest's screen.
+    let tiles = Tiles()
     /// A cursor of transparent pixels. An image with a size and no pixels
     /// can come out as the arrow.
     private let blank: NSCursor = {
@@ -27,7 +29,7 @@ final class ScreenView: NSView {
         layer = CALayer()
         layer!.backgroundColor = NSColor.black.cgColor
         layer!.isOpaque = true
-        layer!.contentsGravity = .resizeAspect
+        layer!.addSublayer(tiles.layer)
         layer!.addSublayer(overlay.layer)
         layerContentsRedrawPolicy = .never
         // The trackpad's touches, for the guest's touchpad. Resting ones
@@ -89,6 +91,7 @@ final class ScreenView: NSView {
 
     override func layout() {
         super.layout()
+        tiles.relayout()
         overlay.relayout()
     }
 

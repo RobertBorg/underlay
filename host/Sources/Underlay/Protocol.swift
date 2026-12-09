@@ -14,7 +14,7 @@ enum Proto {
     }
 
     // Display channel message ids and the surfaces per scanout.
-    static let ring = 3
+    static let ring = 4
     static let surfaces: Int32 = 0x5501
     static let frame: Int32 = 0x5502
     static let disabled: Int32 = 0x5503

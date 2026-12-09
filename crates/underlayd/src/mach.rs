@@ -31,6 +31,7 @@ struct FrameMsg {
     dropped: u32,
     seq: u64,
     flush_ns: u64,
+    damage: [u32; 4],
 }
 
 #[repr(C)]
@@ -151,6 +152,7 @@ impl Sink {
         dropped: u32,
         seq: u64,
         flush_ns: u64,
+        damage: [u32; 4],
     ) -> Result<bool> {
         let mut msg = FrameMsg {
             header: header(self.port, FRAME, size_of::<FrameMsg>(), false),
@@ -160,6 +162,7 @@ impl Sink {
             dropped,
             seq,
             flush_ns,
+            damage,
         };
         match self.send(&mut msg, FRAME_TIMEOUT_MS) {
             Ok(()) => Ok(true),
