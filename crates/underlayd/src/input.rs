@@ -16,6 +16,8 @@ const EV_ABS: u8 = 0x03;
 const KEY_MAX: u16 = 0x2ff;
 const BTN_MISC: u16 = 0x100;
 const KEY_OK: u16 = 0x160;
+const BTN_TRIGGER_HAPPY: u16 = 0x2c0;
+const BTN_TRIGGER_HAPPY40: u16 = 0x2e7;
 const BTN_LEFT: u16 = 0x110;
 const BTN_EXTRA: u16 = 0x114;
 const REL_HWHEEL: u16 = 0x06;
@@ -99,7 +101,10 @@ impl InputDevice {
             (Device::Keyboard, EV_KEY) => {
                 // Every key, but no buttons: a button would make the guest
                 // take the keyboard for a pointer or a joystick.
-                (1..BTN_MISC).chain(KEY_OK..=KEY_MAX).for_each(&mut set);
+                (1..BTN_MISC)
+                    .chain(KEY_OK..BTN_TRIGGER_HAPPY)
+                    .chain(BTN_TRIGGER_HAPPY40 + 1..=KEY_MAX)
+                    .for_each(&mut set);
             }
             (Device::Pointer(_), EV_KEY) => (BTN_LEFT..=BTN_EXTRA).for_each(&mut set),
             (Device::Pointer(_), EV_REL) => [REL_HWHEEL, REL_WHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES]
@@ -280,6 +285,7 @@ mod tests {
         assert!(bit(&bits, 30)); // KEY_A
         assert!(bit(&bits, 464)); // KEY_FN
         assert!(!bit(&bits, BTN_LEFT));
+        assert!(!bit(&bits, BTN_TRIGGER_HAPPY));
         assert!(!bit(&bits, 0));
     }
 
