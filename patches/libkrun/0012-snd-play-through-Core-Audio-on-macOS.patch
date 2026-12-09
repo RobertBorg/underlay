@@ -1,0 +1,546 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 15:57:08 +0100
+Subject: [PATCH] snd: play through Core Audio on macOS
+
+The virtio-snd device only had a PipeWire backend, which does not exist
+on macOS, so the feature did not build there. On macOS each output
+stream is now a default output unit whose render callback takes the
+guest's PCM from the stream's buffers in order, returning each buffer to
+the guest once it is consumed, and plays silence past what is queued.
+The unit converts the guest's format and rate to the device's. Capture
+is not supported yet: input streams open no unit.
+---
+ src/devices/Cargo.toml                        |   2 +-
+ src/devices/src/virtio/snd/audio_backends.rs  |   9 +
+ .../virtio/snd/audio_backends/coreaudio.rs    | 433 ++++++++++++++++++
+ src/devices/src/virtio/snd/mod.rs             |   6 +-
+ src/devices/src/virtio/snd/worker.rs          |   2 +-
+ 5 files changed, 449 insertions(+), 3 deletions(-)
+ create mode 100644 src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+
+diff --git a/src/devices/Cargo.toml b/src/devices/Cargo.toml
+index ffa766c..7b6ac5c 100644
+--- a/src/devices/Cargo.toml
++++ b/src/devices/Cargo.toml
+@@ -29,7 +29,6 @@ libc = ">=0.2.39"
+ libloading = "0.8"
+ log = "0.4.0"
+ nix = { version = "0.30.1", features = ["ioctl", "net", "poll", "socket", "fs"] }
+-pw = { package = "pipewire", version = "0.9.2", optional = true }
+ rand = "0.9.2"
+ thiserror = { version = "2.0", optional = true }
+ virtio-bindings = "0.2.0"
+@@ -49,6 +48,7 @@ hvf = { package = "krun-hvf", version = "=0.1.0-1.19.8", path = "../hvf" }
+ lru = ">=0.9"
+ 
+ [target.'cfg(target_os = "linux")'.dependencies]
++pw = { package = "pipewire", version = "0.9.2", optional = true }
+ rutabaga_gfx = { package = "krun-rutabaga-gfx", version = "=0.1.0-1.19.8", path = "../rutabaga_gfx", features = ["x"], optional = true }
+ caps = "0.5.5"
+ kvm-bindings = { version = "0.12", features = ["fam-wrappers"] }
+diff --git a/src/devices/src/virtio/snd/audio_backends.rs b/src/devices/src/virtio/snd/audio_backends.rs
+index f35cbd7..254132d 100644
+--- a/src/devices/src/virtio/snd/audio_backends.rs
++++ b/src/devices/src/virtio/snd/audio_backends.rs
+@@ -1,10 +1,16 @@
+ // Manos Pitsidianakis <manos.pitsidianakis@linaro.org>
+ // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
+ 
++#[cfg(target_os = "macos")]
++mod coreaudio;
++#[cfg(not(target_os = "macos"))]
+ mod pipewire;
+ 
+ use std::sync::{Arc, RwLock};
+ 
++#[cfg(target_os = "macos")]
++use self::coreaudio::CoreAudioBackend;
++#[cfg(not(target_os = "macos"))]
+ use self::pipewire::PwBackend;
+ use super::{stream::Stream, BackendType, Result, VirtioSndPcmSetParams};
+ 
+@@ -44,7 +50,10 @@ pub fn alloc_audio_backend(
+ ) -> Result<Box<dyn AudioBackend + Send + Sync>> {
+     log::trace!("allocating audio backend {backend:?}");
+     match backend {
++        #[cfg(not(target_os = "macos"))]
+         BackendType::Pipewire => Ok(Box::new(PwBackend::new(streams))),
++        #[cfg(target_os = "macos")]
++        BackendType::CoreAudio => Ok(Box::new(CoreAudioBackend::new(streams))),
+     }
+ }
+ 
+diff --git a/src/devices/src/virtio/snd/audio_backends/coreaudio.rs b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+new file mode 100644
+index 0000000..f55c1e3
+--- /dev/null
++++ b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+@@ -0,0 +1,433 @@
++// Core Audio backend: each output stream is a default output unit whose
++// render callback takes PCM from the stream's buffers, as the guest queued
++// them, converting format and rate as the unit's input format says.
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++use std::{
++    collections::HashMap,
++    ffi::c_void,
++    ptr,
++    sync::{Arc, Mutex, RwLock},
++};
++
++use log::{debug, error, warn};
++
++use super::AudioBackend;
++use crate::virtio::snd::{
++    stream::{PCMState, Stream},
++    virtio_sound::*,
++    Direction, Error, Result, VirtioSndPcmSetParams,
++};
++
++type OSStatus = i32;
++type AudioUnit = *mut c_void;
++type AudioComponent = *mut c_void;
++
++#[repr(C)]
++struct AudioComponentDescription {
++    component_type: u32,
++    component_sub_type: u32,
++    component_manufacturer: u32,
++    component_flags: u32,
++    component_flags_mask: u32,
++}
++
++#[repr(C)]
++struct AudioStreamBasicDescription {
++    sample_rate: f64,
++    format_id: u32,
++    format_flags: u32,
++    bytes_per_packet: u32,
++    frames_per_packet: u32,
++    bytes_per_frame: u32,
++    channels_per_frame: u32,
++    bits_per_channel: u32,
++    reserved: u32,
++}
++
++#[repr(C)]
++struct AudioBuffer {
++    number_channels: u32,
++    data_byte_size: u32,
++    data: *mut c_void,
++}
++
++#[repr(C)]
++struct AudioBufferList {
++    number_buffers: u32,
++    buffers: [AudioBuffer; 1],
++}
++
++type RenderCallback = unsafe extern "C" fn(
++    ref_con: *mut c_void,
++    action_flags: *mut u32,
++    time_stamp: *const c_void,
++    bus_number: u32,
++    number_frames: u32,
++    data: *mut AudioBufferList,
++) -> OSStatus;
++
++#[repr(C)]
++struct AURenderCallbackStruct {
++    input_proc: RenderCallback,
++    input_proc_ref_con: *mut c_void,
++}
++
++#[link(name = "AudioToolbox", kind = "framework")]
++extern "C" {
++    fn AudioComponentFindNext(component: AudioComponent, desc: *const AudioComponentDescription) -> AudioComponent;
++    fn AudioComponentInstanceNew(component: AudioComponent, out: *mut AudioUnit) -> OSStatus;
++    fn AudioComponentInstanceDispose(unit: AudioUnit) -> OSStatus;
++    fn AudioUnitSetProperty(
++        unit: AudioUnit,
++        id: u32,
++        scope: u32,
++        element: u32,
++        data: *const c_void,
++        size: u32,
++    ) -> OSStatus;
++    fn AudioUnitInitialize(unit: AudioUnit) -> OSStatus;
++    fn AudioUnitUninitialize(unit: AudioUnit) -> OSStatus;
++    fn AudioOutputUnitStart(unit: AudioUnit) -> OSStatus;
++    fn AudioOutputUnitStop(unit: AudioUnit) -> OSStatus;
++}
++
++const fn fourcc(s: &[u8; 4]) -> u32 {
++    u32::from_be_bytes(*s)
++}
++
++const K_AUDIO_UNIT_TYPE_OUTPUT: u32 = fourcc(b"auou");
++const K_AUDIO_UNIT_SUB_TYPE_DEFAULT_OUTPUT: u32 = fourcc(b"def ");
++const K_AUDIO_UNIT_MANUFACTURER_APPLE: u32 = fourcc(b"appl");
++const K_AUDIO_FORMAT_LINEAR_PCM: u32 = fourcc(b"lpcm");
++const K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER: u32 = 1 << 2;
++const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
++const K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT: u32 = 8;
++const K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK: u32 = 23;
++const K_AUDIO_UNIT_SCOPE_INPUT: u32 = 1;
++
++/// What the render callback reads: the streams, and which one is its own.
++struct RenderContext {
++    streams: Arc<RwLock<Vec<Stream>>>,
++    stream_id: usize,
++}
++
++/// One stream's output unit, with the context its callback was given.
++struct Unit {
++    unit: AudioUnit,
++    context: *mut RenderContext,
++}
++
++// SAFETY: an AudioUnit may be started, stopped and disposed of from any
++// thread; the context is only read by the unit's callback and freed after
++// the unit is disposed of.
++unsafe impl Send for Unit {}
++
++impl Drop for Unit {
++    fn drop(&mut self) {
++        // SAFETY: the unit was made by AudioComponentInstanceNew and is
++        // disposed of once; after that its callback no longer runs, so the
++        // context can be freed.
++        unsafe {
++            AudioOutputUnitStop(self.unit);
++            AudioUnitUninitialize(self.unit);
++            AudioComponentInstanceDispose(self.unit);
++            drop(Box::from_raw(self.context));
++        }
++    }
++}
++
++pub struct CoreAudioBackend {
++    streams: Arc<RwLock<Vec<Stream>>>,
++    units: Mutex<HashMap<u32, Unit>>,
++}
++
++impl CoreAudioBackend {
++    pub fn new(streams: Arc<RwLock<Vec<Stream>>>) -> Self {
++        Self {
++            streams,
++            units: Mutex::new(HashMap::new()),
++        }
++    }
++
++    fn state(
++        &self,
++        stream_id: u32,
++        f: impl FnOnce(&mut PCMState) -> std::result::Result<(), crate::virtio::snd::stream::Error>,
++        what: &str,
++    ) -> Result<()> {
++        let mut streams = self.streams.write().unwrap();
++        let st = streams
++            .get_mut(stream_id as usize)
++            .ok_or(Error::StreamWithIdNotFound(stream_id))?;
++        f(&mut st.state).map_err(|err| {
++            error!("Stream {stream_id} {what} {err}");
++            Error::Stream(err)
++        })
++    }
++
++    fn open(&self, stream_id: u32) -> Result<Option<Unit>> {
++        let (format, direction) = {
++            let streams = self.streams.read().unwrap();
++            let st = &streams[stream_id as usize];
++            (stream_format(st)?, st.direction)
++        };
++        if direction == Direction::Input {
++            warn!("stream {stream_id}: capture is not supported on macOS yet");
++            return Ok(None);
++        }
++        let desc = AudioComponentDescription {
++            component_type: K_AUDIO_UNIT_TYPE_OUTPUT,
++            component_sub_type: K_AUDIO_UNIT_SUB_TYPE_DEFAULT_OUTPUT,
++            component_manufacturer: K_AUDIO_UNIT_MANUFACTURER_APPLE,
++            component_flags: 0,
++            component_flags_mask: 0,
++        };
++        let context = Box::into_raw(Box::new(RenderContext {
++            streams: self.streams.clone(),
++            stream_id: stream_id as usize,
++        }));
++        let mut unit: AudioUnit = ptr::null_mut();
++        // SAFETY: plain Core Audio calls with valid pointers; on failure the
++        // unit made so far is disposed of by Unit's drop.
++        unsafe {
++            let component = AudioComponentFindNext(ptr::null_mut(), &desc);
++            if component.is_null() || AudioComponentInstanceNew(component, &mut unit) != 0 {
++                drop(Box::from_raw(context));
++                error!("stream {stream_id}: no default output unit");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            let unit = Unit { unit, context };
++            let callback = AURenderCallbackStruct {
++                input_proc: render,
++                input_proc_ref_con: context.cast(),
++            };
++            let status = [
++                AudioUnitSetProperty(
++                    unit.unit,
++                    K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
++                    K_AUDIO_UNIT_SCOPE_INPUT,
++                    0,
++                    (&format as *const AudioStreamBasicDescription).cast(),
++                    size_of::<AudioStreamBasicDescription>() as u32,
++                ),
++                AudioUnitSetProperty(
++                    unit.unit,
++                    K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK,
++                    K_AUDIO_UNIT_SCOPE_INPUT,
++                    0,
++                    (&callback as *const AURenderCallbackStruct).cast(),
++                    size_of::<AURenderCallbackStruct>() as u32,
++                ),
++                AudioUnitInitialize(unit.unit),
++            ];
++            if let Some(s) = status.iter().find(|s| **s != 0) {
++                error!("stream {stream_id}: setting up the output unit failed ({s})");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            debug!(
++                "stream {stream_id}: output unit at {} Hz, {} channels, {} bits",
++                format.sample_rate, format.channels_per_frame, format.bits_per_channel
++            );
++            Ok(Some(unit))
++        }
++    }
++}
++
++/// The guest's PCM layout as Core Audio's, interleaved.
++fn stream_format(st: &Stream) -> Result<AudioStreamBasicDescription> {
++    let p = &st.params;
++    let channels = u32::from(p.channels);
++    let (bits, container, flags) = match p.format {
++        VIRTIO_SND_PCM_FMT_U8 => (8, 1, K_AUDIO_FORMAT_FLAG_IS_PACKED),
++        VIRTIO_SND_PCM_FMT_S16 => (
++            16,
++            2,
++            K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER | K_AUDIO_FORMAT_FLAG_IS_PACKED,
++        ),
++        // 24 bits in the low bytes of 32.
++        VIRTIO_SND_PCM_FMT_S24 => (24, 4, K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER),
++        VIRTIO_SND_PCM_FMT_S32 => (
++            32,
++            4,
++            K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER | K_AUDIO_FORMAT_FLAG_IS_PACKED,
++        ),
++        f => {
++            error!("unsupported PCM format {f}");
++            return Err(Error::UnexpectedAudioBackendConfiguration);
++        }
++    };
++    let rate = match p.rate {
++        VIRTIO_SND_PCM_RATE_5512 => 5512,
++        VIRTIO_SND_PCM_RATE_8000 => 8000,
++        VIRTIO_SND_PCM_RATE_11025 => 11025,
++        VIRTIO_SND_PCM_RATE_16000 => 16000,
++        VIRTIO_SND_PCM_RATE_22050 => 22050,
++        VIRTIO_SND_PCM_RATE_32000 => 32000,
++        VIRTIO_SND_PCM_RATE_44100 => 44100,
++        VIRTIO_SND_PCM_RATE_48000 => 48000,
++        VIRTIO_SND_PCM_RATE_64000 => 64000,
++        VIRTIO_SND_PCM_RATE_88200 => 88200,
++        VIRTIO_SND_PCM_RATE_96000 => 96000,
++        VIRTIO_SND_PCM_RATE_176400 => 176400,
++        VIRTIO_SND_PCM_RATE_192000 => 192000,
++        VIRTIO_SND_PCM_RATE_384000 => 384000,
++        r => {
++            error!("unsupported PCM rate {r}");
++            return Err(Error::UnexpectedAudioBackendConfiguration);
++        }
++    };
++    if channels == 0 {
++        return Err(Error::ChannelNotSupported(p.channels));
++    }
++    Ok(AudioStreamBasicDescription {
++        sample_rate: f64::from(rate),
++        format_id: K_AUDIO_FORMAT_LINEAR_PCM,
++        format_flags: flags,
++        bytes_per_packet: container * channels,
++        frames_per_packet: 1,
++        bytes_per_frame: container * channels,
++        channels_per_frame: channels,
++        bits_per_channel: bits,
++        reserved: 0,
++    })
++}
++
++/// Fills Core Audio's buffer from the stream's, in order, and with silence
++/// past what the guest has queued.
++unsafe extern "C" fn render(
++    ref_con: *mut c_void,
++    _action_flags: *mut u32,
++    _time_stamp: *const c_void,
++    _bus_number: u32,
++    _number_frames: u32,
++    data: *mut AudioBufferList,
++) -> OSStatus {
++    // SAFETY: Core Audio passes the context set with the callback, which
++    // outlives the unit, and a buffer list of at least one buffer.
++    let (context, list) = unsafe { (&*(ref_con as *const RenderContext), &mut *data) };
++    let out = &mut list.buffers[0];
++    // SAFETY: the buffer is data_byte_size bytes long.
++    let out = unsafe { std::slice::from_raw_parts_mut(out.data.cast::<u8>(), out.data_byte_size as usize) };
++    let mut filled = 0;
++    // The worker holds the streams only to queue or complete a buffer, and
++    // nothing holds them while waiting on a unit, so waiting here is short.
++    if let Ok(mut streams) = context.streams.write() {
++        if let Some(st) = streams.get_mut(context.stream_id) {
++            while filled < out.len() {
++                let Some(buffer) = st.buffers.front_mut() else {
++                    break;
++                };
++                let avail = (buffer.desc_len() as usize).saturating_sub(buffer.pos);
++                let n = avail.min(out.len() - filled);
++                if n > 0 {
++                    if buffer.read_output(&mut out[filled..filled + n]).is_err() {
++                        error!("failed to read a buffer from the guest");
++                        break;
++                    }
++                    buffer.pos += n;
++                    filled += n;
++                }
++                if buffer.pos >= buffer.desc_len() as usize {
++                    // Dropping the buffer gives it back to the guest.
++                    st.buffers.pop_front();
++                }
++            }
++        }
++    }
++    out[filled..].fill(0);
++    0
++}
++
++impl AudioBackend for CoreAudioBackend {
++    fn write(&self, stream_id: u32) -> Result<()> {
++        let streams = self.streams.read().unwrap();
++        let state = streams[stream_id as usize].state;
++        if !matches!(state, PCMState::Start | PCMState::Prepare) {
++            return Err(Error::Stream(crate::virtio::snd::stream::Error::InvalidState(
++                "write", state,
++            )));
++        }
++        Ok(())
++    }
++
++    fn read(&self, stream_id: u32) -> Result<()> {
++        let streams = self.streams.read().unwrap();
++        let state = streams[stream_id as usize].state;
++        if !matches!(state, PCMState::Start | PCMState::Prepare) {
++            return Err(Error::Stream(crate::virtio::snd::stream::Error::InvalidState(
++                "read", state,
++            )));
++        }
++        Ok(())
++    }
++
++    fn set_parameters(&self, stream_id: u32, request: VirtioSndPcmSetParams) -> Result<()> {
++        let mut streams = self.streams.write().unwrap();
++        let st = streams
++            .get_mut(stream_id as usize)
++            .ok_or(Error::StreamWithIdNotFound(stream_id))?;
++        if let Err(err) = st.state.set_parameters() {
++            error!("Stream {stream_id} set_parameters {err}");
++            return Err(Error::Stream(err));
++        }
++        if !st.supports_format(request.format) || !st.supports_rate(request.rate) {
++            return Err(Error::UnexpectedAudioBackendConfiguration);
++        }
++        st.params.features = request.features;
++        st.params.buffer_bytes = request.buffer_bytes;
++        st.params.period_bytes = request.period_bytes;
++        st.params.channels = request.channels;
++        st.params.format = request.format;
++        st.params.rate = request.rate;
++        Ok(())
++    }
++
++    fn prepare(&self, stream_id: u32) -> Result<()> {
++        self.state(stream_id, |s| s.prepare(), "prepare")?;
++        // The old unit, if any, is stopped without the streams locked: its
++        // callback may be waiting for them.
++        let old = self.units.lock().unwrap().remove(&stream_id);
++        drop(old);
++        if let Some(unit) = self.open(stream_id)? {
++            self.units.lock().unwrap().insert(stream_id, unit);
++        }
++        Ok(())
++    }
++
++    fn release(&self, stream_id: u32) -> Result<()> {
++        self.state(stream_id, |s| s.release(), "release")?;
++        let old = self.units.lock().unwrap().remove(&stream_id);
++        drop(old);
++        // Buffers still queued go back to the guest.
++        let buffers = std::mem::take(&mut self.streams.write().unwrap()[stream_id as usize].buffers);
++        drop(buffers);
++        Ok(())
++    }
++
++    fn start(&self, stream_id: u32) -> Result<()> {
++        self.state(stream_id, |s| s.start(), "start")?;
++        if let Some(u) = self.units.lock().unwrap().get(&stream_id) {
++            // SAFETY: a unit made and initialized in `open`.
++            let status = unsafe { AudioOutputUnitStart(u.unit) };
++            if status != 0 {
++                error!("stream {stream_id}: starting the output unit failed ({status})");
++            }
++        }
++        Ok(())
++    }
++
++    fn stop(&self, stream_id: u32) -> Result<()> {
++        self.state(stream_id, |s| s.stop(), "stop")?;
++        if let Some(u) = self.units.lock().unwrap().get(&stream_id) {
++            // SAFETY: as in `start`.
++            unsafe { AudioOutputUnitStop(u.unit) };
++        }
++        Ok(())
++    }
++
++    #[cfg(test)]
++    fn as_any(&self) -> &dyn std::any::Any {
++        self
++    }
++}
+diff --git a/src/devices/src/virtio/snd/mod.rs b/src/devices/src/virtio/snd/mod.rs
+index ea2f31f..5ec9932 100644
+--- a/src/devices/src/virtio/snd/mod.rs
++++ b/src/devices/src/virtio/snd/mod.rs
+@@ -151,8 +151,12 @@ impl From<stream::Error> for Error {
+ 
+ #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+ pub enum BackendType {
+-    #[default]
++    #[cfg_attr(not(target_os = "macos"), default)]
++    #[cfg(not(target_os = "macos"))]
+     Pipewire,
++    #[cfg_attr(target_os = "macos", default)]
++    #[cfg(target_os = "macos")]
++    CoreAudio,
+ }
+ 
+ #[derive(Debug, PartialEq, Eq)]
+diff --git a/src/devices/src/virtio/snd/worker.rs b/src/devices/src/virtio/snd/worker.rs
+index e7950d5..b0434b3 100644
+--- a/src/devices/src/virtio/snd/worker.rs
++++ b/src/devices/src/virtio/snd/worker.rs
+@@ -81,7 +81,7 @@ impl SndWorker {
+         let chmaps: Arc<RwLock<Vec<VirtioSoundChmapInfo>>> = Arc::new(RwLock::new(chmaps_info));
+ 
+         let audio_backend =
+-            RwLock::new(alloc_audio_backend(BackendType::Pipewire, streams.clone()).unwrap());
++            RwLock::new(alloc_audio_backend(BackendType::default(), streams.clone()).unwrap());
+ 
+         let mut vrings: Vec<Arc<Mutex<Vring>>> = Vec::new();
+         let mut queue_events: Vec<Arc<EventFd>> = Vec::new();
+-- 
+2.56.1
+

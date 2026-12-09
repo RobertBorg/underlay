@@ -148,6 +148,12 @@ agent, presses its power button, and waits up to 15 seconds for it before
 stopping the VM. The agent powers off whatever holds the power key or a
 shutdown inhibitor.
 
+Sound: the guest has a virtio-snd card (one playback and one capture
+stream) that plays through the Mac's default output, so the Mac's volume
+and output device apply. Like any Arch install the image has no sound
+server; `pipewire`, `wireplumber` and `pipewire-pulse` find the card as
+a stereo sink. Capture records nothing yet.
+
 ## The harness
 
 Every claim of done carries a number from a suite. Each run writes

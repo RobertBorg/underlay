@@ -251,6 +251,9 @@ fn main() -> Result<()> {
             )?;
         }
     }
+    // Sound plays through the Mac's default output (patch 0012); a unit is
+    // opened only while the guest has a stream prepared.
+    unsafe { k("krun_set_snd_device", krun::krun_set_snd_device(ctx, true))? };
     let agent = agent::Agent::listen()?;
     let agent_path = cstr(&agent.path)?;
     unsafe {

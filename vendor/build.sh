@@ -98,7 +98,7 @@ build_libkrun() {
         export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig
         export LIBRARY_PATH=$PREFIX/lib:$BREW/lib
         export RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names"
-        cargo build -q --release -p libkrun --no-default-features --features efi,gpu,input
+        cargo build -q --release -p libkrun --no-default-features --features efi,gpu,input,snd
     )
     mkdir -p "$PREFIX/lib" "$PREFIX/include"
     install -m 644 "$dir/target/release/libkrun.dylib" "$PREFIX/lib/libkrun-efi.dylib"

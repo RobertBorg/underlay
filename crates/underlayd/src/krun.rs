@@ -191,6 +191,7 @@ unsafe extern "C" {
     ) -> i32;
     pub fn krun_add_disk(ctx: u32, id: *const c_char, path: *const c_char, read_only: bool) -> i32;
     pub fn krun_add_vsock_port(ctx: u32, port: u32, path: *const c_char) -> i32;
+    pub fn krun_set_snd_device(ctx: u32, enable: bool) -> i32;
     pub fn krun_add_net_unixgram(
         ctx: u32,
         path: *const c_char,
