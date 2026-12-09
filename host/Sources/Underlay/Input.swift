@@ -49,13 +49,27 @@ final class InputTranslator {
     let scanout: Int
     let send: (UInt8, [Proto.Event]) -> Void
     private var wheelRemainder = (x: 0.0, y: 0.0)
+    /// Keys the guest has seen go down and not up.
+    private var pressed = Set<UInt16>()
 
     init(scanout: Int, send: @escaping (UInt8, [Proto.Event]) -> Void) {
         self.scanout = scanout
         self.send = send
     }
 
-    private func keyboard(_ events: [Proto.Event]) { send(Proto.keyboard, events + [Evdev.report]) }
+    private func keyboard(_ events: [Proto.Event]) {
+        for e in events where e.type == Evdev.key {
+            if e.value == 0 { pressed.remove(e.code) } else { pressed.insert(e.code) }
+        }
+        send(Proto.keyboard, events + [Evdev.report])
+    }
+
+    /// Lets go of every key the guest thinks is down: the app is no longer
+    /// in front, and their releases will go elsewhere.
+    func releaseAll() {
+        guard !pressed.isEmpty else { return }
+        keyboard(pressed.sorted().map { .init(type: Evdev.key, code: $0, value: 0) })
+    }
     private func pointer(_ events: [Proto.Event]) { send(Proto.pointer(scanout), events + [Evdev.report]) }
 
     func key(_ e: NSEvent, down: Bool) {

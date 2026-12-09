@@ -58,6 +58,7 @@ final class App: NSObject, NSApplicationDelegate {
     var vm: Process?
     var network: Process?
     var stopping = false
+    var keyTap: KeyTap?
     var control: Control!
     var display: DisplayChannel!
     var frames = 0
@@ -95,11 +96,22 @@ final class App: NSObject, NSApplicationDelegate {
                                                object: nil, queue: .main) { [weak self] _ in self?.syncScreens() }
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            if e.keyCode == 0x0C, e.modifierFlags.isSuperset(of: [.control, .option, .command]) {
-                self?.stop()
-                return nil
+            self?.chord(e) == true ? nil : e
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.windows.values.forEach { $0.view.input.releaseAll() }
+        }
+        if KeyTap.allowed() {
+            let tap = KeyTap(target: { NSApp.keyWindow.flatMap { ($0 as? ScreenWindow)?.view } },
+                             chord: { [weak self] in self?.chord($0) == true })
+            if tap.start() {
+                keyTap = tap
+            } else {
+                NSLog("Underlay: could not tap keys; system shortcuts stay with macOS")
             }
-            return e
+        } else {
+            NSLog("Underlay: no Accessibility permission; system shortcuts stay with macOS")
         }
         signal(SIGTERM, SIG_IGN)
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -250,6 +262,21 @@ final class App: NSObject, NSApplicationDelegate {
         NSLog("Underlay: %@", msg)
         network?.terminate()
         exit(1)
+    }
+
+    /// The app's own shortcuts, Ctrl-Opt-Cmd with: Q shuts the guest down
+    /// and quits, H hides Underlay to get back to macOS.
+    func chord(_ e: NSEvent) -> Bool {
+        guard e.modifierFlags.isSuperset(of: [.control, .option, .command]) else { return false }
+        switch e.keyCode {
+        case 0x0C:
+            stop()
+        case 0x04:
+            NSApp.hide(nil)
+        default:
+            return false
+        }
+        return true
     }
 
     /// The guest reset itself: start it again in the same windows.

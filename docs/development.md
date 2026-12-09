@@ -106,6 +106,14 @@ On first boot the guest asks for a user name, a password and a time zone
 on the console; that user can use sudo, and root stays locked. Nothing
 else is installed: no desktop, no display manager.
 
+Every key goes to the guest, Cmd-Q included. The app keeps two chords:
+Ctrl-Opt-Cmd-Q shuts the guest down and quits, Ctrl-Opt-Cmd-H hides the
+app to get back to macOS. With the Accessibility permission (asked once,
+on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
+Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
+An ad hoc signed build is a new app to macOS each time, so the permission
+has to be given again after rebuilding.
+
 ## The harness
 
 Every claim of done carries a number from a suite. Each run writes
