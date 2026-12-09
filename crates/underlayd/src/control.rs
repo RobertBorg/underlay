@@ -1,0 +1,92 @@
+//! The control socket to the app: hello, input, display feedback, stop.
+
+use crate::input::Inputs;
+use anyhow::{Context, Result, bail};
+use std::io::{Read, Write};
+use std::os::fd::RawFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use underlay_proto::{Error, Frame, VERSION};
+
+pub struct Control {
+    stream: UnixStream,
+}
+
+impl Control {
+    /// Connects to the app and exchanges hellos.
+    pub fn connect(path: &Path) -> Result<Control> {
+        let mut stream = UnixStream::connect(path).with_context(|| format!("connecting to {}", path.display()))?;
+        let mut out = Vec::new();
+        Frame::Hello {
+            version: VERSION,
+            pid: std::process::id(),
+        }
+        .encode(&mut out);
+        stream.write_all(&out)?;
+        Ok(Control { stream })
+    }
+
+    /// Serves the socket on a thread of its own until the app goes away.
+    /// Input goes to `inputs`; a stop request, or the app closing the
+    /// socket, writes to `shutdown` so the guest powers off.
+    pub fn serve(mut self, inputs: &'static Inputs, shutdown: RawFd) {
+        std::thread::Builder::new()
+            .name("control".into())
+            .spawn(move || {
+                match self.run(inputs) {
+                    Ok(()) => log::info!("control: app asked to stop"),
+                    Err(e) => log::warn!("control: {e:#}; stopping the guest"),
+                }
+                let one = 1u64.to_ne_bytes();
+                // SAFETY: an 8-byte write to libkrun's shutdown eventfd.
+                unsafe { libc::write(shutdown, one.as_ptr().cast(), one.len()) };
+            })
+            .expect("spawning the control thread");
+    }
+
+    fn run(&mut self, inputs: &'static Inputs) -> Result<()> {
+        let mut buf = Vec::with_capacity(64 * 1024);
+        let mut chunk = [0u8; 16 * 1024];
+        let mut hello = false;
+        loop {
+            let n = self.stream.read(&mut chunk)?;
+            if n == 0 {
+                bail!("the app closed the control socket");
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let mut at = 0;
+            loop {
+                let (frame, len) = match Frame::decode(&buf[at..]) {
+                    Ok(f) => f,
+                    Err(Error::Short) => break,
+                    Err(e) => bail!("bad frame from the app: {e}"),
+                };
+                at += len;
+                match frame {
+                    Frame::Hello { version, pid } => {
+                        if version != VERSION {
+                            bail!("the app speaks protocol {version}, this is {VERSION}");
+                        }
+                        log::info!("control: app {pid} connected");
+                        hello = true;
+                    }
+                    _ if !hello => bail!("the app sent {:?} before hello", frame.kind()),
+                    Frame::Input { device, events } => match inputs.get(device) {
+                        Some(d) => d.push(&events),
+                        None => log::warn!("control: input for {device:?}, which does not exist"),
+                    },
+                    Frame::Shown {
+                        scanout,
+                        seq,
+                        host_time_ns,
+                        ..
+                    } => {
+                        log::trace!("scanout {scanout}: frame {seq} shown at {host_time_ns}");
+                    }
+                    Frame::Stop => return Ok(()),
+                }
+            }
+            buf.drain(..at);
+        }
+    }
+}

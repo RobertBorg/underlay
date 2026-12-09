@@ -1,0 +1,227 @@
+//! `underlayd`: one Linux guest on libkrun, with its display, input and
+//! devices wired to the Mac.
+//!
+//! The app starts it with the control socket and display service it has
+//! set up (see `underlay-proto`). Without them it runs headless, which is
+//! how the harness and development use it.
+
+mod control;
+mod display;
+mod input;
+mod krun;
+mod mach;
+
+use anyhow::{Context, Result, bail};
+use clap::Parser;
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Args {
+    /// Guest kernel, a raw arm64 Image.
+    #[arg(long)]
+    kernel: PathBuf,
+    #[arg(long)]
+    initrd: Option<PathBuf>,
+    #[arg(long, default_value = "console=hvc0 root=/dev/vda rw rootwait")]
+    cmdline: String,
+    /// Root disk image.
+    #[arg(long)]
+    disk: PathBuf,
+    #[arg(long, default_value_t = 6)]
+    cpus: u8,
+    /// Guest memory in MiB.
+    #[arg(long, default_value_t = 8192)]
+    memory: u32,
+    /// Displays, as WIDTHxHEIGHT@HZ. The first is scanout 0.
+    #[arg(long = "display", default_value = "2560x1440@120")]
+    displays: Vec<DisplayMode>,
+    /// Network through a vfkit-style unixgram socket (gvproxy -listen-vfkit).
+    #[arg(long)]
+    net: Option<PathBuf>,
+    /// Shares a host directory as virtiofs: TAG=PATH.
+    #[arg(long = "share")]
+    shares: Vec<String>,
+    /// Where the guest console goes.
+    #[arg(long)]
+    console: Option<PathBuf>,
+    /// The app's control socket.
+    #[arg(long)]
+    control: Option<PathBuf>,
+    /// The Mach service the app checked in for display frames.
+    #[arg(long)]
+    display_service: Option<String>,
+    /// Vulkan ICD manifest for the host GPU driver.
+    #[arg(long)]
+    icd: Option<PathBuf>,
+    /// libkrun log level, 0 (off) to 5 (trace).
+    #[arg(long, default_value_t = 2)]
+    krun_log: u32,
+}
+
+#[derive(Clone, Copy)]
+struct DisplayMode {
+    width: u32,
+    height: u32,
+    hz: u32,
+}
+
+impl std::str::FromStr for DisplayMode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let bad = || format!("{s:?} is not WIDTHxHEIGHT[@HZ]");
+        let (size, hz) = s.split_once('@').unwrap_or((s, "60"));
+        let (w, h) = size.split_once('x').ok_or_else(bad)?;
+        let p = |v: &str| v.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(bad);
+        Ok(DisplayMode {
+            width: p(w)?,
+            height: p(h)?,
+            hz: p(hz)?,
+        })
+    }
+}
+
+fn cstr(p: &Path) -> Result<CString> {
+    Ok(CString::new(p.as_os_str().as_bytes())?)
+}
+
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let args = Args::parse();
+    if args.displays.len() > underlay_proto::MAX_SCANOUTS as usize {
+        bail!("at most {} displays", underlay_proto::MAX_SCANOUTS);
+    }
+
+    let icd = args.icd.clone().unwrap_or_else(|| {
+        PathBuf::from(env!("UNDERLAY_VENDOR_PREFIX")).join("share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json")
+    });
+    if !icd.exists() {
+        bail!("no Vulkan ICD at {}", icd.display());
+    }
+    // SAFETY: still single-threaded; the Vulkan loader reads this when
+    // virglrenderer starts, after krun_start_enter.
+    unsafe { std::env::set_var("VK_DRIVER_FILES", &icd) };
+
+    // The app's end of things first: if it is gone there is nothing to show.
+    let sink = args.display_service.as_deref().map(mach::Sink::look_up).transpose()?;
+    let control = args.control.as_deref().map(control::Control::connect).transpose()?;
+
+    let k = |what, r| krun::check(what, r);
+    // SAFETY (all krun calls below): valid context id, C strings that
+    // outlive the call, structs that libkrun copies.
+    unsafe {
+        k("krun_set_log_level", krun::krun_set_log_level(args.krun_log))?;
+    }
+    let ctx = k("krun_create_ctx", unsafe { krun::krun_create_ctx() })? as u32;
+    unsafe {
+        k(
+            "krun_set_vm_config",
+            krun::krun_set_vm_config(ctx, args.cpus, args.memory),
+        )?;
+        let flags = krun::VIRGLRENDERER_VENUS
+            | krun::VIRGLRENDERER_NO_VIRGL
+            | krun::VIRGLRENDERER_RENDER_SERVER
+            | krun::VIRGLRENDERER_THREAD_SYNC
+            | krun::VIRGLRENDERER_USE_ASYNC_FENCE_CB;
+        // Host-visible GPU memory the guest can map: 4 GiB of address space.
+        k(
+            "krun_set_gpu_options2",
+            krun::krun_set_gpu_options2(ctx, flags, 4 << 30),
+        )?;
+        for d in &args.displays {
+            let id = k("krun_add_display", krun::krun_add_display(ctx, d.width, d.height))? as u32;
+            k(
+                "krun_display_set_refresh_rate",
+                krun::krun_display_set_refresh_rate(ctx, id, d.hz),
+            )?;
+        }
+    }
+    let display: &'static mut display::Display = Box::leak(Box::new(display::Display::new(sink)?));
+    let backend = display.backend();
+    unsafe {
+        k(
+            "krun_set_display_backend",
+            krun::krun_set_display_backend(
+                ctx,
+                (&backend as *const krun::krun_display_backend).cast(),
+                size_of_val(&backend),
+            ),
+        )?;
+    }
+    let inputs = input::add(ctx, args.displays.len() as u8)?;
+
+    let disk = cstr(&args.disk)?;
+    unsafe {
+        k(
+            "krun_add_disk",
+            krun::krun_add_disk(ctx, c"root".as_ptr(), disk.as_ptr(), false),
+        )?
+    };
+    if let Some(net) = &args.net {
+        let path = cstr(net)?;
+        let mut mac = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
+        unsafe {
+            k(
+                "krun_add_net_unixgram",
+                krun::krun_add_net_unixgram(
+                    ctx,
+                    path.as_ptr(),
+                    -1,
+                    mac.as_mut_ptr(),
+                    krun::COMPAT_NET_FEATURES,
+                    krun::NET_FLAG_VFKIT,
+                ),
+            )?;
+        }
+    }
+    for share in &args.shares {
+        let (tag, path) = share
+            .split_once('=')
+            .with_context(|| format!("--share {share:?} is not TAG=PATH"))?;
+        let (tag, path) = (CString::new(tag)?, cstr(Path::new(path))?);
+        unsafe {
+            k(
+                "krun_add_virtiofs",
+                krun::krun_add_virtiofs(ctx, tag.as_ptr(), path.as_ptr()),
+            )?
+        };
+    }
+    let kernel = cstr(&args.kernel)?;
+    let initrd = args.initrd.as_deref().map(cstr).transpose()?;
+    let cmdline = CString::new(args.cmdline.clone())?;
+    unsafe {
+        k(
+            "krun_set_kernel",
+            krun::krun_set_kernel(
+                ctx,
+                kernel.as_ptr(),
+                krun::KERNEL_FORMAT_RAW,
+                initrd.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                cmdline.as_ptr(),
+            ),
+        )?;
+    }
+    if let Some(console) = &args.console {
+        let c = cstr(console)?;
+        unsafe {
+            k(
+                "krun_set_console_output",
+                krun::krun_set_console_output(ctx, c.as_ptr()),
+            )?
+        };
+    }
+    let shutdown = k("krun_get_shutdown_eventfd", unsafe {
+        krun::krun_get_shutdown_eventfd(ctx)
+    })?;
+    if let Some(control) = control {
+        control.serve(inputs, shutdown);
+    }
+
+    log::info!("starting the guest: {} vCPUs, {} MiB", args.cpus, args.memory);
+    // Returns only on failure; a guest power-off exits the process.
+    let ret = unsafe { krun::krun_start_enter(ctx) };
+    krun::check("krun_start_enter", ret)?;
+    Ok(())
+}

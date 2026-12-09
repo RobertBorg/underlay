@@ -28,7 +28,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 | Path | Contents | State |
 |---|---|---|
 | `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain` |
-| `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | not started |
+| `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointer |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel |
 | `crates/underlay-agent` | Guest service: notch, Wi-Fi and Bluetooth state, power, clipboard | not started |
 | `crates/underlay-probe` | Guest Wayland client the harness drives for frames and latency | not started |
@@ -37,7 +37,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
 | `guest/image` | The mkosi definition of the base image | not started |
 | `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
-| `dist/` | Entitlements, launchd agent, signing | not started |
+| `dist/` | Entitlements, launchd agent, signing | `underlayd`'s entitlements, a development build |
 | `vendor/build.sh` | Builds libkrun, virglrenderer and KosmicKrisp from upstream at pinned commits with `patches/` applied, into `target/vendor/` | builds |
 | `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` | |
 | `docs/` | The documents | |
