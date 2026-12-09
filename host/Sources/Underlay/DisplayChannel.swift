@@ -21,6 +21,7 @@ final class DisplayChannel {
     private var layers: [UInt32: CALayer] = [:]
     /// Called on the channel's queue for every frame shown.
     var onFrame: ((_ scanout: UInt32, _ generation: UInt32, _ index: UInt32, _ seq: UInt64) -> Void)?
+    let trace = FrameTrace()
 
     init() throws {
         name = "dev.underlay.display.\(getpid())"
@@ -79,7 +80,7 @@ final class DisplayChannel {
                 NSLog("display channel: mach_msg: %d", kr)
                 return
             }
-            handle(buf, header.pointee)
+            handle(buf, header.pointee, received: uptimeNs())
         }
     }
 
@@ -87,7 +88,7 @@ final class DisplayChannel {
         buf.loadUnaligned(fromByteOffset: at, as: UInt32.self)
     }
 
-    private func handle(_ buf: UnsafeMutableRawPointer, _ h: mach_msg_header_t) {
+    private func handle(_ buf: UnsafeMutableRawPointer, _ h: mach_msg_header_t, received: UInt64) {
         switch h.msgh_id {
         case Proto.surfaces:
             // body at 24, RING port descriptors of 12 bytes from 28.
@@ -109,13 +110,18 @@ final class DisplayChannel {
             scanouts[scanout] = (generation, surfaces)
         case Proto.frame:
             let scanout = u32(buf, 24), generation = u32(buf, 28), index = u32(buf, 32)
+            let dropped = u32(buf, 36)
             let seq = buf.loadUnaligned(fromByteOffset: 40, as: UInt64.self)
+            let flush = buf.loadUnaligned(fromByteOffset: 48, as: UInt64.self)
             guard let s = scanouts[scanout], s.generation == generation, Int(index) < s.surfaces.count,
                   let layer = layer(scanout) else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.contents = s.surfaces[Int(index)]
             CATransaction.commit()
+            if trace.isOn {
+                trace.frame(scanout: scanout, seq: seq, dropped: dropped, flushNs: flush, recvNs: received, appliedNs: uptimeNs())
+            }
             shown[scanout] = s.surfaces[Int(index)]
             onFrame?(scanout, generation, index, seq)
         case Proto.disabled:

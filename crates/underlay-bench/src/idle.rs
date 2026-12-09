@@ -88,7 +88,7 @@ pub struct TopSummary {
     pub target_idle_wakeups_per_s: Option<Summary>,
 }
 
-fn find_target(spec: &str) -> Result<Target> {
+pub(crate) fn find_target(spec: &str) -> Result<Target> {
     if let Ok(pid) = spec.parse::<u32>() {
         let name = meta::output("/bin/ps", &["-o", "comm=", "-p", &pid.to_string()]);
         if name.is_empty() {

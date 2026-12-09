@@ -3,6 +3,7 @@
 
 mod battery;
 mod drain;
+mod frames;
 mod idle;
 mod meta;
 mod stats;
@@ -60,6 +61,27 @@ enum Suite {
         /// A native drain result with the same workload to judge against.
         #[arg(long)]
         baseline: Option<PathBuf>,
+    },
+    /// Frame cadence on the Mac's screens while the guest animates.
+    Frames {
+        /// Seconds to record.
+        #[arg(long, default_value_t = 60)]
+        duration: u32,
+        #[arg(long, default_value = "underlay")]
+        label: String,
+        /// The app, by pid or exact name.
+        #[arg(long, default_value = "Underlay")]
+        app: String,
+        /// Shell command that animates the guest for the whole run; started
+        /// before recording and killed after.
+        #[arg(long)]
+        workload: Option<String>,
+        /// Seconds between starting the workload and recording.
+        #[arg(long, default_value_t = 3)]
+        warmup: u32,
+        /// Analyse an existing trace instead of recording.
+        #[arg(long)]
+        trace: Option<PathBuf>,
     },
 }
 
@@ -122,8 +144,80 @@ fn main() -> Result<()> {
             report_drain(&result);
             println!("wrote {}", path.display());
         }
+        Suite::Frames {
+            duration,
+            label,
+            app,
+            workload,
+            warmup,
+            trace,
+        } => {
+            let (result, trace) = frames::run(frames::Options {
+                duration_s: duration,
+                label,
+                app,
+                workload,
+                warmup_s: warmup,
+                trace,
+            })?;
+            std::fs::create_dir_all(&cli.out)?;
+            let stem = format!("frames-{}-{}", result.label, result.meta.started_unix);
+            let path = cli.out.join(format!("{stem}.json"));
+            std::fs::write(&path, serde_json::to_vec_pretty(&result)?)?;
+            if trace.parent() != Some(cli.out.as_path()) {
+                std::fs::copy(&trace, cli.out.join(format!("{stem}.csv")))?;
+            }
+            report_frames(&result);
+            println!("wrote {}", path.display());
+        }
     }
     Ok(())
+}
+
+fn report_frames(r: &frames::Result_) {
+    println!(
+        "frames [{}] {}s ({}){}",
+        r.label,
+        r.duration_s,
+        r.meta.macos.build,
+        if r.official { "" } else { "  — unofficial" }
+    );
+    for s in &r.scanouts {
+        println!(
+            "  scanout {}  {:.2} Hz, {:.1} s: {} frames, {} shown ({:.1} fps), {} repeated vsyncs, {} superseded, {} dropped, {} lost",
+            s.scanout,
+            s.refresh_hz,
+            s.window_s,
+            s.frames,
+            s.shown,
+            s.shown_fps,
+            s.repeats,
+            s.superseded,
+            s.dropped,
+            s.lost
+        );
+        let f = &s.frame_time_ms;
+        println!(
+            "    frame time        p50 {:.2}  p99 {:.2}  max {:.2} ms",
+            f.p50, f.p99, f.max
+        );
+        let d = &s.delivery_interval_ms;
+        println!(
+            "    delivery interval p50 {:.2}  p99 {:.2}  max {:.2} ms",
+            d.p50, d.p99, d.max
+        );
+        let a = &s.flush_to_app_ms;
+        println!(
+            "    flush to app      p50 {:.2}  p99 {:.2}  max {:.2} ms",
+            a.p50, a.p99, a.max
+        );
+        let v = &s.flush_to_vsync_ms;
+        println!(
+            "    flush to vsync    p50 {:.2}  p99 {:.2}  max {:.2} ms",
+            v.p50, v.p99, v.max
+        );
+    }
+    print_checks(&r.checks);
 }
 
 fn report_drain(r: &drain::Result_) {

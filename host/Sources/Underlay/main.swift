@@ -42,6 +42,7 @@ final class App: NSObject, NSApplicationDelegate {
     var frames = 0
     let framesLock = NSLock()
     var usr1: DispatchSourceSignal?
+    var usr2: DispatchSourceSignal?
     var term: DispatchSourceSignal?
 
     init(options: Options) { self.options = options }
@@ -116,6 +117,14 @@ final class App: NSObject, NSApplicationDelegate {
         }
         usr1.resume()
         self.usr1 = usr1
+        signal(SIGUSR2, SIG_IGN)
+        let usr2 = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
+        usr2.setEventHandler { [weak self] in
+            guard let self else { return }
+            display.trace.toggle(views: windows.mapValues { $0.view })
+        }
+        usr2.resume()
+        self.usr2 = usr2
     }
 
     /// Gives every present screen a window and tells the guest which

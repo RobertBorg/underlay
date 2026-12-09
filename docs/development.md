@@ -33,7 +33,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 
 | Path | Contents | State |
 |---|---|---|
-| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain` |
+| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointer |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel |
 | `crates/underlay-agent` | Guest service: notch, Wi-Fi and Bluetooth state, power, clipboard | not started |
@@ -74,6 +74,15 @@ sudo ./target/release/underlay-bench idle --label underlay --target underlayd \
 ./target/release/underlay-bench drain --label native --workload ./workload.sh
 ```
 
+```sh
+# Frame cadence while the guest animates; the app must be running. The
+# workload runs for the whole recording and is killed after it.
+./target/release/underlay-bench frames --label underlay \
+    --workload "ssh guest 'timeout 75 es2gears_wayland -fullscreen'"
+# Analyse a trace again.
+./target/release/underlay-bench frames --trace local/results/frames-underlay-<time>.csv
+```
+
 A run shorter than ten minutes or without powermetrics is marked
 unofficial in its result and in what it prints. Missing data is recorded as
 missing, never as zero: a target that exits mid-run has gaps, not idle
@@ -83,4 +92,5 @@ samples.
 |---|---|
 | `idle` | Host CPU of the target, idle wakeups per process (`top -l -d`, no root), package power and kernel wakeups (`powermetrics`, root) |
 | `drain`, `drain-light` | Battery charge, voltage and amperage from IOKit every minute for an hour, unplugged; refuses to start or continue on mains. `--workload` runs a command each minute and makes it `drain-light` |
-| `frames`, `latency`, `scroll`, `gpu`, `wake`, `boot`, `soak`, `io`, `net` | not started |
+| `frames` | The app records when each guest frame reached a layer and every vsync of its screen (SIGUSR2 starts and stops it); the suite works out which frame each vsync showed: frames shown per second, frame time percentiles, frames replaced unseen, repeated vsyncs, guest flush to app and to vsync. Counts for a gate with a workload and at least a minute |
+| `latency`, `scroll`, `gpu`, `wake`, `boot`, `soak`, `io`, `net` | not started |
