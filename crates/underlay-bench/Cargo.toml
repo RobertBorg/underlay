@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+libc = "0.2"
 plist.workspace = true
 serde.workspace = true
 serde_json.workspace = true

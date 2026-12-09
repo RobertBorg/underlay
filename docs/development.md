@@ -138,6 +138,11 @@ sudo ./target/release/underlay-bench idle --label underlay --target underlayd \
 ```
 
 ```sh
+# Boot time of the bundled app, three boots.
+./target/release/underlay-bench boot --label underlay
+```
+
+```sh
 # Frame cadence while the guest animates; the app must be running. The
 # workload runs for the whole recording and is killed after it.
 ./target/release/underlay-bench frames --label underlay \
@@ -156,4 +161,5 @@ samples.
 | `idle` | Host CPU of the target, idle wakeups per process (`top -l -d`, no root), package power and kernel wakeups (`powermetrics`, root) |
 | `drain`, `drain-light` | Battery charge, voltage and amperage from IOKit every minute for an hour, unplugged; refuses to start or continue on mains. `--workload` runs a command each minute and makes it `drain-light` |
 | `frames` | The app records when each guest frame reached a layer and every vsync of its screen (SIGUSR2 starts and stops it); the suite works out which frame each vsync showed: frames shown per second, frame time percentiles, frames replaced unseen, repeated vsyncs, guest flush to app and to vsync. Counts for a gate with a workload and at least a minute |
-| `latency`, `scroll`, `gpu`, `wake`, `boot`, `soak`, `io`, `net` | not started |
+| `boot` | Starts the app (or `--command`) and follows the guest's console: seconds to the kernel's first line, to systemd, and to the login prompt, then the time to shut down on SIGTERM. Milestones the console does not show (a `quiet` kernel, systemd with `TERM=dumb`) are recorded as missing. Three runs or more count for a gate |
+| `latency`, `scroll`, `gpu`, `wake`, `soak`, `io`, `net` | not started |

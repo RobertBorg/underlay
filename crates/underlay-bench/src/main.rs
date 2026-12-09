@@ -2,6 +2,7 @@
 //! file to local/results/ (or --out) and prints its checks.
 
 mod battery;
+mod boot;
 mod drain;
 mod frames;
 mod idle;
@@ -61,6 +62,23 @@ enum Suite {
         /// A native drain result with the same workload to judge against.
         #[arg(long)]
         baseline: Option<PathBuf>,
+    },
+    /// Time from starting the app to the guest's login prompt.
+    Boot {
+        /// Boots to time; three or more count for a gate.
+        #[arg(long, default_value_t = 3)]
+        runs: u32,
+        #[arg(long, default_value = "underlay")]
+        label: String,
+        /// Starts the guest and stops it on SIGTERM (the app does).
+        #[arg(long, default_value = "target/Underlay.app/Contents/MacOS/Underlay")]
+        command: String,
+        /// The guest's serial console, as the command writes it.
+        #[arg(long)]
+        console: Option<PathBuf>,
+        /// Seconds to wait for a login prompt.
+        #[arg(long, default_value_t = 120)]
+        timeout: u32,
     },
     /// Frame cadence on the Mac's screens while the guest animates.
     Frames {
@@ -142,6 +160,48 @@ fn main() -> Result<()> {
             ));
             std::fs::write(&path, serde_json::to_vec_pretty(&result)?)?;
             report_drain(&result);
+            println!("wrote {}", path.display());
+        }
+        Suite::Boot {
+            runs,
+            label,
+            command,
+            console,
+            timeout,
+        } => {
+            let console = match console {
+                Some(c) => c,
+                None => PathBuf::from(std::env::var("HOME")?).join("Library/Logs/Underlay/console.log"),
+            };
+            let result = boot::run(boot::Options {
+                runs,
+                label,
+                command,
+                console,
+                timeout_s: timeout,
+            })?;
+            std::fs::create_dir_all(&cli.out)?;
+            let path = cli
+                .out
+                .join(format!("boot-{}-{}.json", result.label, result.meta.started_unix));
+            std::fs::write(&path, serde_json::to_vec_pretty(&result)?)?;
+            println!(
+                "boot [{}] {} runs ({}){}",
+                result.label,
+                result.runs.len(),
+                result.meta.macos.build,
+                if result.official { "" } else { "  — unofficial" }
+            );
+            for (name, s) in [
+                ("kernel", &result.kernel_s),
+                ("userspace", &result.userspace_s),
+                ("login", &result.login_s),
+            ] {
+                if s.n > 0 {
+                    println!("  {name:<10} p50 {:.2} s  max {:.2} s  (n {})", s.p50, s.max, s.n);
+                }
+            }
+            print_checks(&result.checks);
             println!("wrote {}", path.display());
         }
         Suite::Frames {
