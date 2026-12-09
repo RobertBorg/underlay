@@ -28,8 +28,9 @@ struct FrameMsg {
     scanout: u32,
     generation: u32,
     index: u32,
-    reserved: u32,
+    dropped: u32,
     seq: u64,
+    flush_ns: u64,
 }
 
 #[repr(C)]
@@ -123,14 +124,23 @@ impl Sink {
     }
 
     /// Says which surface holds the newest frame. False if it was dropped.
-    pub fn frame(&self, scanout: u32, generation: u32, index: u32, seq: u64) -> Result<bool> {
+    pub fn frame(
+        &self,
+        scanout: u32,
+        generation: u32,
+        index: u32,
+        dropped: u32,
+        seq: u64,
+        flush_ns: u64,
+    ) -> Result<bool> {
         let mut msg = FrameMsg {
             header: header(self.port, FRAME, size_of::<FrameMsg>(), false),
             scanout,
             generation,
             index,
-            reserved: 0,
+            dropped,
             seq,
+            flush_ns,
         };
         match self.send(&mut msg, FRAME_TIMEOUT_MS) {
             Ok(()) => Ok(true),

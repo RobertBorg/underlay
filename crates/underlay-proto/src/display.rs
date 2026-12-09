@@ -14,8 +14,11 @@
 //!   descriptors (12 each, `MACH_MSG_TYPE_MOVE_SEND` of
 //!   `IOSurfaceCreateMachPort`), then `u32 scanout, u32 generation,
 //!   u32 width, u32 height`.
-//! - `FRAME`: `u32 scanout, u32 generation, u32 index, u32 reserved,
-//!   u64 seq`.
+//! - `FRAME`: `u32 scanout, u32 generation, u32 index, u32 dropped,
+//!   u64 seq, u64 flush_ns`. `dropped` counts the guest's frames on this
+//!   scanout that never got a surface; `flush_ns` is when the guest's flush
+//!   reached `underlayd`, on the `CLOCK_UPTIME_RAW` clock (the clock of
+//!   `mach_absolute_time` and Core Animation, in nanoseconds).
 //! - `DISABLED`: `u32 scanout`. The guest turned the scanout off.
 
 /// IOSurfaces per scanout.

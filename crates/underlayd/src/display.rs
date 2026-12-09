@@ -33,6 +33,15 @@ use underlay_proto::display::RING;
 
 const REPLUG_GAP: Duration = Duration::from_millis(300);
 
+/// Now on `CLOCK_UPTIME_RAW`, the clock Core Animation's timestamps use.
+fn now_ns() -> u64 {
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
+    }
+    // SAFETY: a libSystem call with a valid clock id.
+    unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
+}
+
 /// Which scanouts have a display, shared between the control socket, which
 /// the app updates it from, and libkrun, which asks when woken.
 pub struct Displays {
@@ -326,13 +335,13 @@ impl Display {
         }
     }
 
-    fn publish(&mut self, id: u32, index: usize) {
+    fn publish(&mut self, id: u32, index: usize, flush_ns: u64) {
         let Ok(s) = self.scanout(id) else { return };
         s.last = Some(index);
         s.seq += 1;
-        let (generation, seq) = (s.generation, s.seq);
+        let (generation, seq, dropped) = (s.generation, s.seq, s.dropped as u32);
         if let Some(sink) = &self.sink {
-            match sink.frame(id, generation, index as u32, seq) {
+            match sink.frame(id, generation, index as u32, dropped, seq, flush_ns) {
                 Ok(true) => {}
                 Ok(false) => log::debug!("scanout {id}: app busy, frame {seq} not queued"),
                 Err(e) => {
@@ -369,6 +378,7 @@ impl Display {
     }
 
     fn present_frame(&mut self, id: u32) -> Result<(), i32> {
+        let flush_ns = now_ns();
         let s = self.scanout(id)?;
         let index = s.writing.take().ok_or(krun::DISPLAY_ERR_INVALID_PARAM)?;
         // SAFETY: unlocking the lock taken in `alloc_frame`.
@@ -377,7 +387,7 @@ impl Display {
                 .surface
                 .unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut())
         };
-        self.publish(id, index);
+        self.publish(id, index, flush_ns);
         Ok(())
     }
 
@@ -415,6 +425,7 @@ impl Display {
     }
 
     fn present_blob(&mut self, id: u32, b: &krun_display_blob) -> Result<(), i32> {
+        let flush_ns = now_ns();
         let source = self.blob_texture(b)?;
         let s = self.scanout(id)?;
         if (s.width, s.height) != (b.width, b.height) {
@@ -436,7 +447,7 @@ impl Display {
         cb.commit();
         // The guest may draw into its buffer again as soon as we return.
         cb.waitUntilCompleted();
-        self.publish(id, index);
+        self.publish(id, index, flush_ns);
         Ok(())
     }
 
