@@ -181,3 +181,39 @@ nearly all of it the guest's own rendering.
 Revisit for the zero-copy path (scanout blobs allocated as IOSurfaces) if
 the blit shows up in the `frames` suite, and for pacing: the guest's flip
 is still completed when the blit is, not when the frame is on the panel.
+
+## 8. The Mac's display paces the guest
+
+*2026-12-09*
+
+The guest's compositor draws when its page flip completes, and the
+virtio-gpu driver completes flips on a vblank timer of its own. That timer
+runs at the guest's idea of 120 Hz, so its phase against the Mac's vsync
+wanders (a full period in about five minutes). Measured with the `frames`
+suite, a boot whose phase sat near the latch point showed 97 of 120 frames
+a second, the rest replaced before any vsync showed them; a lucky boot
+showed nearly all. Nothing about it is under the host's control.
+
+Now the guest kernel (with `virtio_gpu.host_vblank=1`, patch 0101) fences
+every flush of its screen and completes the flip when the host signals the
+fence; libkrun (patch 0006) holds that fence while the display backend
+says the frame is not on the screen yet; `underlayd` lets it go on the
+screen's vsync timeline, which the app reports from a display link on each
+screen. The guest is never more than one frame ahead of the Mac's display,
+so two frames cannot land in one refresh.
+
+Releasing at the vsync itself left the guest too little of the period: its
+round trip (interrupt, flip event, compositing through Venus, the blit)
+takes about 5 ms, and it missed up to 71 vsyncs in 30 s. Releasing 2 ms
+before the vsync that shows the current frame gave 119.9 fps with no
+missed vsyncs in each run; 3 and 4 ms were no better. Both are tunable
+(`UNDERLAY_PACE_EARLY_US`, `UNDERLAY_PACE_LEAD_US`) while the `frames` and
+`latency` suites decide the final values.
+
+A frame the app never reports is let go after 50 ms, so a hidden window
+slows the guest to 20 frames a second rather than stopping it. A guest
+without the parameter, or `underlayd --pace guest`, keeps the old timer.
+
+Revisit if the latency suite shows the extra hop costs more than it gains,
+or when the guest's round trip shortens enough that releasing at the vsync
+works.

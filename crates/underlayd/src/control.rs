@@ -90,13 +90,14 @@ impl Control {
                     },
                     Frame::Shown {
                         scanout,
+                        period_ns,
                         seq,
                         host_time_ns,
                         ..
                     } => {
                         log::trace!("scanout {scanout}: frame {seq} shown at {host_time_ns}");
                         if let Some(p) = presents {
-                            p.shown(scanout, seq);
+                            p.shown(scanout, seq, host_time_ns, period_ns);
                         }
                     }
                     Frame::Displays(states) => displays.update(&states),

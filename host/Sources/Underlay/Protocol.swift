@@ -51,9 +51,9 @@ enum Proto {
         return frame(.input, p)
     }
 
-    static func shown(scanout: UInt32, generation: UInt32, index: UInt32, seq: UInt64, hostTime: UInt64) -> Data {
+    static func shown(scanout: UInt32, generation: UInt32, index: UInt32, periodNs: UInt32, seq: UInt64, hostTime: UInt64) -> Data {
         var p = Data()
-        for v in [scanout, generation, index, 0] { p.append(le: v) }
+        for v in [scanout, generation, index, periodNs] { p.append(le: v) }
         p.append(le: seq)
         p.append(le: hostTime)
         return frame(.shown, p)

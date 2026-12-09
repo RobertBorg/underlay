@@ -53,6 +53,7 @@ final class Pacer: NSObject {
 
     @objc private func tick(_ link: CADisplayLink) {
         let vsync = UInt64(link.timestamp * 1e9)
+        let period = UInt32(clamping: Int64((link.targetTimestamp - link.timestamp) * 1e9))
         lock.lock()
         // A frame committed after this vsync shows at the next one.
         let shown = applied.last { $0.at <= vsync }
@@ -72,7 +73,7 @@ final class Pacer: NSObject {
         }
         lock.unlock()
         if let r = report {
-            send(Proto.shown(scanout: scanout, generation: r.generation, index: r.index, seq: r.seq, hostTime: vsync))
+            send(Proto.shown(scanout: scanout, generation: r.generation, index: r.index, periodNs: period, seq: r.seq, hostTime: vsync))
         }
     }
 }

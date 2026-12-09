@@ -35,9 +35,10 @@ pub enum Kind {
     Input = 2,
     /// App to VMM: a vsync has passed since frame `seq` reached its layer,
     /// so it is on screen. `u32 scanout, u32 generation, u32 index,
-    /// u32 reserved, u64 seq, u64 host time in ns` (the vsync, as the
-    /// display link's timestamp, on `CLOCK_UPTIME_RAW`). Sent once per
-    /// frame shown, newest only.
+    /// u32 refresh period in ns, u64 seq, u64 host time in ns` (the vsync,
+    /// as the display link's timestamp, on `CLOCK_UPTIME_RAW`). Sent once
+    /// per frame shown, newest only; with the period it also gives the
+    /// screen's vsync timeline.
     Shown = 3,
     /// App to VMM: shut the guest down. No payload.
     Stop = 4,
@@ -132,6 +133,7 @@ pub enum Frame {
         scanout: u32,
         generation: u32,
         index: u32,
+        period_ns: u32,
         seq: u64,
         host_time_ns: u64,
     },
@@ -203,10 +205,11 @@ impl Frame {
                 scanout,
                 generation,
                 index,
+                period_ns,
                 seq,
                 host_time_ns,
             } => {
-                for v in [*scanout, *generation, *index, 0] {
+                for v in [*scanout, *generation, *index, *period_ns] {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
                 out.extend_from_slice(&seq.to_le_bytes());
@@ -280,6 +283,7 @@ impl Frame {
                     scanout: u32_at(p, 0),
                     generation: u32_at(p, 4),
                     index: u32_at(p, 8),
+                    period_ns: u32_at(p, 12),
                     seq: u64_at(p, 16),
                     host_time_ns: u64_at(p, 24),
                 }
@@ -358,6 +362,7 @@ mod tests {
         roundtrip(Frame::Shown {
             scanout: 1,
             generation: 3,
+            period_ns: 8_333_333,
             index: 2,
             seq: 99,
             host_time_ns: 1 << 40,

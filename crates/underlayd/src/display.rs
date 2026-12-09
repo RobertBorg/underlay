@@ -9,7 +9,7 @@
 
 use crate::krun::{self, krun_display_blob, krun_display_mode, krun_rect};
 use crate::mach::Sink;
-use crate::pacing::{self, Presents};
+use crate::pacing::{self, Presents, now_ns};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
@@ -33,15 +33,6 @@ use underlay_proto::DisplayState;
 use underlay_proto::display::RING;
 
 const REPLUG_GAP: Duration = Duration::from_millis(300);
-
-/// Now on `CLOCK_UPTIME_RAW`, the clock Core Animation's timestamps use.
-fn now_ns() -> u64 {
-    unsafe extern "C" {
-        fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
-    }
-    // SAFETY: a libSystem call with a valid clock id.
-    unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
-}
 
 /// Which scanouts have a display, shared between the control socket, which
 /// the app updates it from, and libkrun, which asks when woken.
@@ -311,7 +302,7 @@ impl Display {
             }
             log::info!("scanout {id}: disabled");
             if let Some(p) = self.presents {
-                p.release(id);
+                p.release_now(id);
             }
         }
         Ok(())
