@@ -3,7 +3,7 @@
 # desktop is the user's.
 pkgname=underlay-guest
 pkgver=1
-pkgrel=1
+pkgrel=2
 pkgdesc="Settings for Arch Linux ARM running under Underlay"
 arch=('any')
 url="https://github.com/seg6/underlay"
@@ -12,11 +12,13 @@ depends=('linux-underlay' 'mesa' 'vulkan-virtio' 'systemd')
 backup=('etc/environment.d/50-underlay-mesa.conf')
 source=('50-underlay-mesa.conf'
         'underlay.modprobe.conf'
-        '50-root.conf')
-sha256sums=('SKIP' 'SKIP' 'SKIP')
+        '50-root.conf'
+        'underlay-mesa.sh')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 50-underlay-mesa.conf "$pkgdir/etc/environment.d/50-underlay-mesa.conf"
   install -Dm644 underlay.modprobe.conf "$pkgdir/usr/lib/modprobe.d/underlay.conf"
   install -Dm644 50-root.conf "$pkgdir/usr/lib/repart.d/50-root.conf"
+  install -Dm644 underlay-mesa.sh "$pkgdir/etc/profile.d/underlay-mesa.sh"
 }
