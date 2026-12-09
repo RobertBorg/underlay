@@ -1,0 +1,6 @@
+/target
+# Notes, reports, baselines and raw results from one machine. Not part of
+# the repository.
+/local/
+*.raw
+.DS_Store
