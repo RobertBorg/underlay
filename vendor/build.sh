@@ -1,14 +1,16 @@
 #!/bin/bash
 # Build the VMM's native dependencies from upstream at pinned commits with
 # the series in patches/ applied: libkrun, virglrenderer and Mesa's
-# KosmicKrisp Vulkan driver. Everything lands in target/vendor/:
+# KosmicKrisp Vulkan driver, and gvproxy, the guest's network until
+# underlayd has its own. Everything lands in target/vendor/:
 #   src/<name>   the patched checkouts
 #   prefix/      lib/libkrun-efi.dylib, lib/libvirglrenderer.dylib,
-#                lib/libvulkan_kosmickrisp.dylib and its ICD manifest
+#                lib/libvulkan_kosmickrisp.dylib and its ICD manifest,
+#                bin/gvproxy
 #
-# Usage: vendor/build.sh [libkrun|virglrenderer|mesa ...]
+# Usage: vendor/build.sh [libkrun|virglrenderer|mesa|gvproxy ...]
 # Needs Homebrew: meson ninja pkgconf llvm lld libepoxy vulkan-loader
-# vulkan-headers glslang rust; Python 3 with venv.
+# vulkan-headers glslang rust go; Python 3 with venv.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,6 +26,8 @@ VIRGL_URL=https://gitlab.freedesktop.org/virgl/virglrenderer.git
 VIRGL_REV=b3a13ac753747f7d9d36190ca7ada3c1d44fb28b # main
 MESA_URL=https://gitlab.freedesktop.org/mesa/mesa.git
 MESA_REV=fec8830e9c94b1d67f3d8469467d5529fb2978cd # mesa-26.3.1
+GVPROXY_URL=https://github.com/containers/gvisor-tap-vsock.git
+GVPROXY_REV=e161590892af8049457a588201bead5788f604fc # v0.9.1
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 
@@ -32,7 +36,7 @@ say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 checkout() {
     local name=$1 url=$2 rev=$3 apply=$4 dir=$SRC/$1
     local stamp
-    stamp=$(cat "$PATCHES/$name"/*.patch 2>/dev/null | shasum | cut -c1-16)
+    stamp=$({ cat "$PATCHES/$name"/*.patch 2>/dev/null || true; } | shasum | cut -c1-16)
     if [ -f "$dir/.underlay-stamp" ] && [ "$(cat "$dir/.underlay-stamp")" = "$rev-$stamp" ]; then
         return
     fi
@@ -119,12 +123,20 @@ build_mesa() {
     meson install -C "$dir/build" --quiet
 }
 
+build_gvproxy() {
+    checkout gvproxy "$GVPROXY_URL" "$GVPROXY_REV" am
+    local dir=$SRC/gvproxy
+    mkdir -p "$PREFIX/bin"
+    (cd "$dir" && GOFLAGS=-trimpath go build -ldflags "-s -w -X github.com/containers/gvisor-tap-vsock/pkg/types.gitVersion=v0.9.1" \
+        -o "$PREFIX/bin/gvproxy" ./cmd/gvproxy)
+}
+
 mkdir -p "$SRC" "$PREFIX"
 targets=("$@")
-[ ${#targets[@]} -gt 0 ] || targets=(virglrenderer libkrun mesa)
+[ ${#targets[@]} -gt 0 ] || targets=(virglrenderer libkrun mesa gvproxy)
 for t in "${targets[@]}"; do
     case $t in
-        virglrenderer | libkrun | mesa) "build_$t" ;;
+        virglrenderer | libkrun | mesa | gvproxy) "build_$t" ;;
         *) echo "unknown target: $t" >&2; exit 2 ;;
     esac
 done

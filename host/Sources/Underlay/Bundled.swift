@@ -1,0 +1,166 @@
+// Running from the app bundle with no arguments: everything underlayd needs
+// is in the bundle, the guest's disk lives in Application Support, and the
+// network comes from the bundled gvproxy.
+//
+//   Contents/Helpers/underlayd, gvproxy
+//   Contents/Frameworks/*.dylib
+//   Contents/Resources/vulkan/kosmickrisp_icd.json
+//   Contents/Resources/disk.img.lzfse     the image, packed by --pack-image
+//
+// Settings (`defaults write <bundle id> <key> <value>`): cpus, memoryMiB,
+// diskGiB. The disk only ever grows. For development, UNDERLAY_SSH_PORT
+// forwards that port on 127.0.0.1 to the guest's SSH.
+import Compression
+import Foundation
+
+enum Bundled {
+    static var contents: URL { Bundle.main.bundleURL.appendingPathComponent("Contents") }
+
+    static var isBundle: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+            && FileManager.default.isExecutableFile(atPath: underlayd.path)
+    }
+
+    static var underlayd: URL { contents.appendingPathComponent("Helpers/underlayd") }
+    static var gvproxy: URL { contents.appendingPathComponent("Helpers/gvproxy") }
+    static var icd: URL { contents.appendingPathComponent("Resources/vulkan/kosmickrisp_icd.json") }
+    static var packedImage: URL { contents.appendingPathComponent("Resources/disk.img.lzfse") }
+
+    static var support: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("Underlay")
+    }
+
+    static var disk: URL { support.appendingPathComponent("disk.img") }
+
+    /// The guest's serial console, for when the screen shows nothing useful.
+    static var consoleLog: URL {
+        let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("Logs/Underlay/console.log")
+    }
+
+    static var cpus: Int {
+        let n = UserDefaults.standard.integer(forKey: "cpus")
+        // Leave two cores to macOS and the app.
+        return n > 0 ? n : max(2, ProcessInfo.processInfo.activeProcessorCount - 2)
+    }
+
+    static var memoryMiB: Int {
+        let n = UserDefaults.standard.integer(forKey: "memoryMiB")
+        return n > 0 ? n : Int(ProcessInfo.processInfo.physicalMemory / 2 / (1 << 20))
+    }
+
+    static var diskBytes: UInt64 {
+        let n = UserDefaults.standard.integer(forKey: "diskGiB")
+        return UInt64(n > 0 ? n : 128) << 30
+    }
+
+    /// Unpacks the image on first run and grows the disk to its set size;
+    /// the guest grows its root partition into it at boot.
+    static func prepareDisk() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: support, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: disk.path) {
+            NSLog("Underlay: unpacking the image to %@", disk.path)
+            let partial = disk.appendingPathExtension("partial")
+            try? fm.removeItem(at: partial)
+            try ImagePack.unpack(packedImage, to: partial)
+            try fm.moveItem(at: partial, to: disk)
+        }
+        let size = (try fm.attributesOfItem(atPath: disk.path)[.size] as? NSNumber)?.uint64Value ?? 0
+        if size < diskBytes {
+            let h = try FileHandle(forWritingTo: disk)
+            try h.truncate(atOffset: diskBytes)
+            try h.close()
+        }
+    }
+
+    /// Starts gvproxy on a datagram socket in a private directory. No port
+    /// forwards unless asked for: nothing on the Mac reaches into the guest.
+    static func startNetwork() throws -> (Process, URL) {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("underlay-\(getpid())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let sock = dir.appendingPathComponent("net.sock")
+        let p = Process()
+        p.executableURL = gvproxy
+        let ssh = ProcessInfo.processInfo.environment["UNDERLAY_SSH_PORT"] ?? "-1"
+        p.arguments = ["-listen-vfkit", "unixgram://\(sock.path)", "-ssh-port", ssh]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: sock.path) {
+            guard p.isRunning else { break }
+            usleep(20_000)
+        }
+        guard p.isRunning, FileManager.default.fileExists(atPath: sock.path) else {
+            throw NSError(domain: "Underlay", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "gvproxy did not start"])
+        }
+        return (p, sock)
+    }
+
+    static func underlaydArguments(net: URL) -> [String] {
+        try? FileManager.default.createDirectory(at: consoleLog.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        return ["--disk", disk.path, "--net", net.path, "--icd", icd.path, "--console", consoleLog.path,
+                "--cpus", String(cpus), "--memory", String(memoryMiB)]
+    }
+}
+
+/// The image in the bundle: a header (magic, size) and the raw disk as one
+/// LZFSE stream. Zeros cost almost nothing in the stream and are skipped
+/// when unpacking, so the disk comes out sparse.
+enum ImagePack {
+    static let magic = Array("ULIMAGE1".utf8)
+    static let chunk = 1 << 20
+
+    static func pack(_ src: URL, to dst: URL) throws {
+        let input = try FileHandle(forReadingFrom: src)
+        let size = try input.seekToEnd()
+        try input.seek(toOffset: 0)
+        FileManager.default.createFile(atPath: dst.path, contents: nil)
+        let out = try FileHandle(forWritingTo: dst)
+        var header = Data(magic)
+        withUnsafeBytes(of: size.littleEndian) { header.append(contentsOf: $0) }
+        try out.write(contentsOf: header)
+        let filter = try OutputFilter(.compress, using: .lzfse) { data in
+            if let data { try out.write(contentsOf: data) }
+        }
+        while let data = try input.read(upToCount: chunk), !data.isEmpty {
+            try filter.write(data)
+        }
+        try filter.finalize()
+        try out.close()
+    }
+
+    static func unpack(_ src: URL, to dst: URL) throws {
+        let input = try FileHandle(forReadingFrom: src)
+        guard let header = try input.read(upToCount: 16), header.count == 16,
+              Array(header.prefix(8)) == magic
+        else {
+            throw NSError(domain: "Underlay", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "\(src.path) is not a packed image"])
+        }
+        let size = header.suffix(8).withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
+        FileManager.default.createFile(atPath: dst.path, contents: nil)
+        let out = try FileHandle(forWritingTo: dst)
+        let filter = try InputFilter(.decompress, using: .lzfse) { length in
+            try input.read(upToCount: length)
+        }
+        var offset: UInt64 = 0
+        while let data = try filter.readData(ofLength: chunk), !data.isEmpty {
+            if data.contains(where: { $0 != 0 }) {
+                try out.seek(toOffset: offset)
+                try out.write(contentsOf: data)
+            }
+            offset += UInt64(data.count)
+        }
+        guard offset == size else {
+            throw NSError(domain: "Underlay", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "image ended at \(offset) of \(size) bytes"])
+        }
+        try out.truncate(atOffset: size)
+        try out.close()
+    }
+}

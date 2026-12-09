@@ -1,6 +1,8 @@
 // Underlay: runs underlayd and is the guest's screen, keyboard and pointer.
 //
+//   Underlay                       from the app bundle: everything bundled
 //   Underlay --underlayd PATH -- [underlayd arguments...]
+//   Underlay --pack-image DISK OUT    pack a disk image for the bundle
 //
 // Displays, the control socket and the display channel are added to
 // underlayd's arguments here. Ctrl+Option+Command+Q stops the guest.
@@ -10,14 +12,30 @@ struct Options {
     var underlayd = ""
     var passthrough: [String] = []
     var windowed = false
+    /// Run from the bundle: disk, network and settings are the app's own.
+    var bundled = false
 
     static func parse(_ args: [String]) -> Options {
         var o = Options()
+        if args.count == 1, Bundled.isBundle {
+            o.bundled = true
+            o.underlayd = Bundled.underlayd.path
+            return o
+        }
         var it = args.dropFirst().makeIterator()
         while let a = it.next() {
             switch a {
             case "--underlayd": o.underlayd = it.next() ?? ""
             case "--windowed": o.windowed = true
+            case "--pack-image":
+                guard let src = it.next(), let dst = it.next() else { break }
+                do {
+                    try ImagePack.pack(URL(fileURLWithPath: src), to: URL(fileURLWithPath: dst))
+                    exit(0)
+                } catch {
+                    FileHandle.standardError.write("pack-image: \(error.localizedDescription)\n".data(using: .utf8)!)
+                    exit(1)
+                }
             case "--": while let r = it.next() { o.passthrough.append(r) }
             default:
                 FileHandle.standardError.write("unknown argument \(a)\n".data(using: .utf8)!)
@@ -38,6 +56,7 @@ final class App: NSObject, NSApplicationDelegate {
     var pacers: [Int: Pacer] = [:]
     var modes: [Int: ScreenMode] = [:]
     var vm: Process?
+    var network: Process?
     var control: Control!
     var display: DisplayChannel!
     var frames = 0
@@ -74,15 +93,25 @@ final class App: NSObject, NSApplicationDelegate {
         }
         display.start()
 
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: options.underlayd)
-        p.arguments = options.passthrough + args + ["--control", control.path, "--display-service", display.name]
-        p.terminationHandler = { [weak self] proc in
-            NSLog("Underlay: underlayd exited with %d", proc.terminationStatus)
-            DispatchQueue.main.async { self?.vmGone() }
+        let vmArgs = args + ["--control", control.path, "--display-service", display.name]
+        if options.bundled {
+            // Unpacking the image on first run takes a while; the screen is
+            // already the guest's, black, meanwhile.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    try Bundled.prepareDisk()
+                    let (net, sock) = try Bundled.startNetwork()
+                    DispatchQueue.main.async {
+                        self?.network = net
+                        self?.startVM(Bundled.underlaydArguments(net: sock) + vmArgs)
+                    }
+                } catch {
+                    DispatchQueue.main.async { self?.fail("\(error.localizedDescription)") }
+                }
+            }
+        } else {
+            startVM(options.passthrough + vmArgs)
         }
-        do { try p.run() } catch { fail("starting \(options.underlayd): \(error.localizedDescription)") }
-        vm = p
 
         NSApp.setActivationPolicy(.regular)
         if !options.windowed {
@@ -126,6 +155,18 @@ final class App: NSObject, NSApplicationDelegate {
         }
         usr2.resume()
         self.usr2 = usr2
+    }
+
+    func startVM(_ arguments: [String]) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: options.underlayd)
+        p.arguments = arguments
+        p.terminationHandler = { [weak self] proc in
+            NSLog("Underlay: underlayd exited with %d", proc.terminationStatus)
+            DispatchQueue.main.async { self?.vmGone() }
+        }
+        do { try p.run() } catch { fail("starting \(options.underlayd): \(error.localizedDescription)") }
+        vm = p
     }
 
     /// Gives every present screen a window and tells the guest which
@@ -187,6 +228,8 @@ final class App: NSObject, NSApplicationDelegate {
 
     func fail(_ msg: String) -> Never {
         FileHandle.standardError.write("Underlay: \(msg)\n".data(using: .utf8)!)
+        NSLog("Underlay: %@", msg)
+        network?.terminate()
         exit(1)
     }
 
@@ -198,6 +241,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     func vmGone() {
         if vm?.isRunning == true { vm?.terminate() }
+        if network?.isRunning == true { network?.terminate() }
         NSApp.terminate(nil)
     }
 

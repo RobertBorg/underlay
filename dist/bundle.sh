@@ -1,0 +1,129 @@
+#!/bin/bash
+# Assembles Underlay.app: the app, underlayd and gvproxy as helpers, the
+# vendored libraries with every non-system library they load, the Vulkan
+# driver's manifest, and the guest image packed for first run. Signed ad
+# hoc; a release signs again with a Developer ID.
+#
+#   dist/bundle.sh [-i disk.img] [-o target/Underlay.app]
+#
+# Run vendor/build.sh and dist/dev-build.sh first. Without -i the bundle
+# has no image and only runs with arguments.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+prefix=$root/target/vendor/prefix
+image= app=$root/target/Underlay.app
+while getopts i:o: o; do
+    case $o in i) image=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
+done
+
+rm -rf "$app"
+c=$app/Contents
+mkdir -p "$c/MacOS" "$c/Helpers" "$c/Frameworks" "$c/Resources/vulkan"
+
+cp "$root/host/.build/release/Underlay" "$c/MacOS/Underlay"
+cp "$root/target/release/underlayd" "$prefix/bin/gvproxy" "$c/Helpers/"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
+cat > "$c/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>io.github.seg6.underlay</string>
+    <key>CFBundleName</key><string>Underlay</string>
+    <key>CFBundleExecutable</key><string>Underlay</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>${version:-0.0.0}</string>
+    <key>CFBundleVersion</key><string>${version:-0.0.0}</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+
+# Libraries: the vendored ones and, transitively, whatever they load from
+# outside the system, each referred to as @rpath/<name>.
+python3 - "$c" "$prefix/lib" <<'EOF'
+import os, shutil, subprocess, sys
+contents, vendor = sys.argv[1:]
+fw = os.path.join(contents, "Frameworks")
+def deps(path):
+    out = subprocess.run(["otool", "-L", path], capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines()[1:]:
+        d = line.strip().split(" (")[0]
+        if not d.startswith(("/System/", "/usr/lib/")):
+            yield d
+def resolve(d, origin):
+    if d.startswith("@rpath/"):
+        return os.path.join(vendor, d[len("@rpath/"):])
+    if d.startswith("@loader_path/"):
+        return os.path.join(os.path.dirname(origin), d[len("@loader_path/"):])
+    return d
+queue = [os.path.join(vendor, n) for n in
+         ("libkrun-efi.dylib", "libvirglrenderer.1.dylib", "libvulkan_kosmickrisp.dylib")]
+done = {}
+while queue:
+    src = os.path.realpath(queue.pop())
+    if src in done:
+        continue
+    done[src] = os.path.basename(src)
+    for d in deps(src):
+        real = os.path.realpath(resolve(d, src))
+        if real != src:
+            queue.append(real)
+names = {}
+for src, base in done.items():
+    dst = os.path.join(fw, base)
+    shutil.copy(src, dst)
+    os.chmod(dst, 0o755)
+    names[src] = base
+def fix(path, is_lib):
+    args = []
+    for d in deps(path):
+        real = os.path.realpath(resolve(d, path))
+        if real in names:
+            args += ["-change", d, "@rpath/" + names[real]]
+    if is_lib:
+        args += ["-id", "@rpath/" + os.path.basename(path)]
+    if args:
+        subprocess.run(["install_name_tool", *args, path], check=True, capture_output=True)
+for base in names.values():
+    fix(os.path.join(fw, base), True)
+helper = os.path.join(contents, "Helpers", "underlayd")
+fix(helper, False)
+# The build's rpath points into target/; the bundle's points at Frameworks.
+out = subprocess.run(["otool", "-l", helper], capture_output=True, text=True).stdout
+for line in out.splitlines():
+    line = line.strip()
+    if line.startswith("path ") and vendor in line:
+        subprocess.run(["install_name_tool", "-delete_rpath", line.split()[1], helper], check=True)
+subprocess.run(["install_name_tool", "-add_rpath", "@executable_path/../Frameworks", helper], check=True)
+for base in names.values():
+    p = os.path.join(fw, base)
+    subprocess.run(["install_name_tool", "-add_rpath", "@loader_path", p], capture_output=True)
+print("libraries:", " ".join(sorted(names.values())))
+EOF
+
+# The ICD manifest names the driver relative to itself.
+api=$(sed -n 's/.*"api_version": "\(.*\)".*/\1/p' "$prefix"/share/vulkan/icd.d/kosmickrisp_mesa_icd.*.json)
+cat > "$c/Resources/vulkan/kosmickrisp_icd.json" <<EOF
+{
+    "file_format_version": "1.0.1",
+    "ICD": {
+        "library_path": "../../Frameworks/libvulkan_kosmickrisp.dylib",
+        "api_version": "$api"
+    }
+}
+EOF
+
+if [ -n "$image" ]; then
+    echo "packing $image"
+    "$c/MacOS/Underlay" --pack-image "$image" "$c/Resources/disk.img.lzfse"
+fi
+
+for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy"; do
+    codesign -s - -f "$f" 2>/dev/null
+done
+codesign -s - -f --entitlements "$root/dist/underlayd.entitlements" "$c/Helpers/underlayd"
+codesign -s - -f "$app"
+echo "built $app"

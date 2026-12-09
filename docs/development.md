@@ -46,9 +46,9 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
 | `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
 | `guest/image` | The image builder: installs Arch Linux ARM and our packages onto a disk, in a VM | builds an image that boots by EFI |
-| `guest/underlay-guest` | Package: the guest's settings for Underlay (GL through Zink, paced flips, growing the disk) | builds |
+| `guest/underlay-guest` | Package: the guest's settings for Underlay (GL through Zink, paced flips, growing the disk, console font, first-boot account) | builds |
 | `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
-| `dist/` | Entitlements, launchd agent, signing | `underlayd`'s entitlements, a development build |
+| `dist/` | Entitlements, signing, the image build, the app bundle | development build, image build, bundle |
 | `vendor/build.sh` | Builds libkrun, virglrenderer and KosmicKrisp from upstream at pinned commits with `patches/` applied, into `target/vendor/` | builds |
 | `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` | |
 | `docs/` | The documents | |
@@ -81,6 +81,30 @@ settings are listed at the top of `guest/image/build-image.sh`.
 
 A disk made larger on the Mac grows at the next boot: `systemd-repart`
 extends the root partition and `systemd-growfs` the filesystem.
+
+## The app bundle
+
+```sh
+dist/bundle.sh -i disk.img        # target/Underlay.app
+```
+
+The bundle holds the app, `underlayd` and `gvproxy` as helpers, the
+vendored libraries with every non-system library they load (install names
+rewritten to `@rpath`), the Vulkan driver's manifest, and the image packed
+with LZFSE (`Underlay --pack-image`). Opened with no arguments, the app
+unpacks the image on first run into
+`~/Library/Application Support/Underlay/disk.img`, sparse, grows the file
+to its set size, starts `gvproxy` with no port forwards and boots the disk.
+The guest's serial console goes to `~/Library/Logs/Underlay/console.log`.
+
+Settings, with `defaults write io.github.seg6.underlay KEY -int N`: `cpus`
+(default: all but two), `memoryMiB` (half the Mac's memory), `diskGiB`
+(128; the disk only grows). `UNDERLAY_SSH_PORT=2222` in the environment
+forwards that port to the guest's SSH, for development.
+
+On first boot the guest asks for a user name, a password and a time zone
+on the console; that user can use sudo, and root stays locked. Nothing
+else is installed: no desktop, no display manager.
 
 ## The harness
 
