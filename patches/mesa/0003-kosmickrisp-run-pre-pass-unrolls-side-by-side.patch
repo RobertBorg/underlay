@@ -1,0 +1,32 @@
+Base: mesa-26.3.1 (fec8830) + 0002
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -902,8 +902,11 @@
+    mtl_compute_encoder *encoder = cmd->metal.use_pre_gfx
+                                      ? cs_get_pre_gfx_compute(cmd)
+                                      : cs_get_compute(cmd);
+-   mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+-                                    MTL_STAGE_DISPATCH);
++   bool independent = idx == LIBKK_UNROLL_GEOMETRY &&
++                      encoder == cmd->metal.pre_gfx_compute;
++   if (!independent)
++      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
++                                       MTL_STAGE_DISPATCH);
+ 
+    struct kk_ptr data_gpu = kk_pool_upload(cmd, data, data_size, 8u);
+    if (unlikely(!data_gpu.gpu))
+@@ -923,8 +926,9 @@
+    else
+       mtl_dispatch_threadgroups_with_indirect_buffer(encoder, grid.addr,
+                                                      local_size);
+-   mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+-                                    MTL_STAGE_DISPATCH);
++   if (!independent)
++      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
++                                       MTL_STAGE_DISPATCH);
+ 
+    /* Rebind the existing root. */
+    mtl_set_address(cmd->argument_table, cmd->state.root_addr, 0u);
