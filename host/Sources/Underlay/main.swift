@@ -58,6 +58,7 @@ final class App: NSObject, NSApplicationDelegate {
     var vm: Process?
     var network: Process?
     var stopping = false
+    var accessWatch: Timer?
     var keyTap: KeyTap?
     var control: Control!
     var display: DisplayChannel!
@@ -109,15 +110,15 @@ final class App: NSObject, NSApplicationDelegate {
             self?.control.send(Proto.wake())
         }
         if KeyTap.allowed() {
-            let tap = KeyTap(target: { NSApp.keyWindow.flatMap { ($0 as? ScreenWindow)?.view } },
-                             chord: { [weak self] in self?.chord($0) == true })
-            if tap.start() {
-                keyTap = tap
-            } else {
-                NSLog("Underlay: could not tap keys; system shortcuts stay with macOS")
-            }
+            startKeyTap()
         } else {
             NSLog("Underlay: no Accessibility permission; system shortcuts stay with macOS")
+            // Granted while running: start the tap then, without a relaunch.
+            accessWatch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in
+                guard AXIsProcessTrusted() else { return }
+                t.invalidate()
+                self?.startKeyTap()
+            }
         }
         signal(SIGTERM, SIG_IGN)
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -350,6 +351,17 @@ final class App: NSObject, NSApplicationDelegate {
             alert.runModal()
         }
         vmGone()
+    }
+
+    func startKeyTap() {
+        let tap = KeyTap(target: { NSApp.keyWindow.flatMap { ($0 as? ScreenWindow)?.view } },
+                         chord: { [weak self] in self?.chord($0) == true })
+        if tap.start() {
+            keyTap = tap
+            NSLog("Underlay: system shortcuts go to the guest")
+        } else {
+            NSLog("Underlay: could not tap keys; system shortcuts stay with macOS")
+        }
     }
 
     func vmGone() {

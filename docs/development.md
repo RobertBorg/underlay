@@ -136,12 +136,17 @@ macOS build, the commit (with `-dirty` when the tree had changes), the
 image version and the power state. `local/` is not tracked: results,
 baselines and working notes describe one machine, not the project.
 
+powermetrics needs root. Either run the bench under sudo, or once run
+`sudo dist/allow-powermetrics.sh`, which lets your account run a wrapper
+that does nothing but read powermetrics the way the bench does; the bench
+then uses it through `sudo -n`.
+
 ```sh
 cargo build --release
 # Native baseline: ten minutes, with powermetrics, so it counts for a gate.
-sudo ./target/release/underlay-bench idle --label native --powermetrics
+./target/release/underlay-bench idle --label native --powermetrics
 # The VMM against that baseline.
-sudo ./target/release/underlay-bench idle --label underlay --target underlayd \
+./target/release/underlay-bench idle --label underlay --target underlayd \
     --powermetrics --baseline local/results/idle-native-<time>.json
 ```
 

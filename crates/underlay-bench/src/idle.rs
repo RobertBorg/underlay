@@ -4,8 +4,10 @@
 //!
 //! Two sources. `top -l -d` needs no root and gives per-process CPU and idle
 //! wakeups once a second. `powermetrics` gives package power and the kernel's
-//! own wakeup counts but needs root; when it is not available the result says
-//! so and is marked unofficial, rather than quietly carrying less.
+//! own wakeup counts but needs root: the bench runs as root, or through the
+//! wrapper `dist/allow-powermetrics.sh` installs, which `sudo -n` may run.
+//! When neither is available the result says so and is marked unofficial,
+//! rather than quietly carrying less.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
@@ -204,17 +206,26 @@ fn run_top(duration_s: u32, target: Option<u32>) -> Result<(Vec<Sample>, BTreeMa
 
 /// powermetrics in plist mode writes one document per sample, separated by NUL.
 fn run_powermetrics(duration_s: u32, target: Option<u32>) -> Result<PowerSummary> {
-    let mut child = Command::new("/usr/bin/powermetrics")
-        .args([
+    let n = duration_s.to_string();
+    let mut command = if is_root() {
+        let mut c = Command::new("/usr/bin/powermetrics");
+        c.args([
             "--samplers",
             "cpu_power,gpu_power,tasks",
             "-i",
             "1000",
             "-n",
-            &duration_s.to_string(),
+            &n,
             "-f",
             "plist",
-        ])
+        ]);
+        c
+    } else {
+        let mut c = Command::new("/usr/bin/sudo");
+        c.args(["-n", POWERMETRICS_WRAPPER, &n]);
+        c
+    };
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -270,13 +281,28 @@ fn run_powermetrics(duration_s: u32, target: Option<u32>) -> Result<PowerSummary
     })
 }
 
+/// Installed by `dist/allow-powermetrics.sh`: powermetrics with the
+/// arguments above, which the sudoers rule there lets the user run.
+const POWERMETRICS_WRAPPER: &str = "/usr/local/libexec/underlay-powermetrics";
+
+/// Whether `sudo -n` may run the wrapper, without asking for a password.
+fn wrapper_allowed() -> bool {
+    std::path::Path::new(POWERMETRICS_WRAPPER).exists()
+        && Command::new("/usr/bin/sudo")
+            .args(["-n", "-l", POWERMETRICS_WRAPPER, "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
 pub fn run(opts: Options) -> Result<Result_> {
     let target = opts.target.as_deref().map(find_target).transpose()?;
     let pid = target.as_ref().map(|t| t.pid);
     let meta = meta::collect(None);
 
     let want_pm = opts.powermetrics;
-    let root = is_root();
+    let root = is_root() || (want_pm && wrapper_allowed());
     let duration = opts.duration_s;
     let pm = if want_pm && root {
         Some(thread::spawn(move || run_powermetrics(duration, pid)))
@@ -303,7 +329,7 @@ pub fn run(opts: Options) -> Result<Result_> {
             reason: Some(if !want_pm {
                 "not requested (--powermetrics)".into()
             } else {
-                "needs root: run under sudo".into()
+                "needs root: run under sudo, or once `sudo dist/allow-powermetrics.sh`".into()
             }),
             combined_mw: None,
             cpu_mw: None,
