@@ -1,4 +1,4 @@
-From d5eae1add9beca8f8ab85c791e33400432c47240 Mon Sep 17 00:00:00 2001
+From 0b04549404566e61cf0b2f9bd095683686feb34e Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 10:53:04 +0100
 Subject: [PATCH 6/6] display: let backends hold the guest's flush fence until
@@ -14,17 +14,21 @@ KRUN_DISPLAY_PRESENT_PENDING; the GPU worker then answers a fenced flush
 not through rutabaga but once the backend reports the scanout through
 get_present_fd and take_presented. A newer flush on the same scanout
 releases the one still held, so a guest is never more than one frame
-behind. Unfenced flushes, and backends without the feature, behave as
-before.
+behind. A fenced flush the backend does not hold (a frame it dropped, a
+scanout it has turned off) is answered at once: the host is done with it,
+and rutabaga has no global timeline to put its fence on when only Venus
+runs. Before, its fence was refused and the reply waited for a signal
+that never came, which stalled the guest. Unfenced flushes, and backends
+without the feature, behave as before.
 ---
  src/devices/src/virtio/gpu/virtio_gpu.rs |  28 ++++-
- src/devices/src/virtio/gpu/worker.rs     | 141 +++++++++++++++--------
+ src/devices/src/virtio/gpu/worker.rs     | 148 ++++++++++++++++-------
  src/display/libkrun_display.h            |  37 ++++++
  src/display/src/c_to_rust.rs             |  49 +++++++-
  src/display/src/lib.rs                   |   1 +
  src/display/src/rust_to_c.rs             |  16 ++-
  src/libkrun/src/lib.rs                   |   6 +-
- 7 files changed, 223 insertions(+), 55 deletions(-)
+ 7 files changed, 230 insertions(+), 55 deletions(-)
 
 diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
 index 7832980..490fcde 100644
@@ -100,7 +104,7 @@ index 7832980..490fcde 100644
      pub fn change_fd(&mut self) -> Option<RawFd> {
          self.display_backend.change_fd()
 diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
-index 4c091dc..02070ce 100644
+index 4c091dc..e82ccf6 100644
 --- a/src/devices/src/virtio/gpu/worker.rs
 +++ b/src/devices/src/virtio/gpu/worker.rs
 @@ -1,5 +1,6 @@
@@ -261,7 +265,19 @@ index 4c091dc..02070ce 100644
                          ctrl_hdr = Some(hdr);
                          gpu_cmd = Some(cmd);
                      }
-@@ -471,19 +507,23 @@ impl Worker {
+@@ -457,6 +493,11 @@ impl Worker {
+                 };
+ 
+                 let mut add_to_queue = true;
++                // A flush is done on the host when it returns: unless its frame is
++                // waiting to be shown, its fence is answered at once. Rutabaga has no
++                // timeline for it with only Venus, and would refuse to create one.
++                let mut answer_now =
++                    pending_present.is_none() && matches!(gpu_cmd, Some(GpuCommand::ResourceFlush(_)));
+ 
+                 if writer.available_bytes() != 0 {
+                     let mut fence_id = 0;
+@@ -471,19 +512,25 @@ impl Worker {
                              ctx_id = ctrl_hdr.ctx_id;
                              ring_idx = ctrl_hdr.ring_idx;
  
@@ -280,7 +296,7 @@ index 4c091dc..02070ce 100644
 -                            };
 +                            // A flush whose frame is not on the screen yet is answered when it
 +                            // is (complete_present), not through rutabaga.
-+                            if pending_present.is_none() {
++                            if pending_present.is_none() && !answer_now {
 +                                let fence = RutabagaFence {
 +                                    flags,
 +                                    fence_id,
@@ -290,7 +306,9 @@ index 4c091dc..02070ce 100644
 +                                gpu_response = match virtio_gpu.create_fence(fence) {
 +                                    Ok(_) => gpu_response,
 +                                    Err(fence_resp) => {
++                                        // Nothing will signal it; answer with the error now.
 +                                        warn!("create_fence {fence_id} -> {fence_resp:?}");
++                                        answer_now = true;
 +                                        fence_resp
 +                                    }
 +                                };
@@ -298,7 +316,7 @@ index 4c091dc..02070ce 100644
                          }
                      }
  
-@@ -494,7 +534,14 @@ impl Worker {
+@@ -494,7 +541,14 @@ impl Worker {
                          Err(e) => debug!("ctrl queue response encode error: {e:?}"),
                      }
  
@@ -310,7 +328,7 @@ index 4c091dc..02070ce 100644
 +                        used_any |= self.complete_present(scanout);
 +                        self.presents.insert(scanout, (head.index, len));
 +                        add_to_queue = false;
-+                    } else if flags & VIRTIO_GPU_FLAG_FENCE != 0 {
++                    } else if flags & VIRTIO_GPU_FLAG_FENCE != 0 && !answer_now {
                          let ring = match flags & VIRTIO_GPU_FLAG_INFO_RING_IDX {
                              0 => VirtioGpuRing::Global,
                              _ => VirtioGpuRing::ContextSpecific { ctx_id, ring_idx },
