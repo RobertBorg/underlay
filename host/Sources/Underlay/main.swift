@@ -34,12 +34,15 @@ struct Options {
 
 final class App: NSObject, NSApplicationDelegate {
     let options: Options
-    var windows: [ScreenWindow] = []
+    var windows: [Int: ScreenWindow] = [:]
+    var modes: [Int: ScreenMode] = [:]
     var vm: Process?
     var control: Control!
     var display: DisplayChannel!
     var frames = 0
     let framesLock = NSLock()
+    var usr1: DispatchSourceSignal?
+    var term: DispatchSourceSignal?
 
     init(options: Options) { self.options = options }
 
@@ -55,20 +58,13 @@ final class App: NSObject, NSApplicationDelegate {
             framesLock.lock(); frames += 1; framesLock.unlock()
         }
 
-        // The main screen first: it is scanout 0.
-        var modes: [String] = []
-        for (i, screen) in NSScreen.screens.enumerated() {
-            let scale = screen.backingScaleFactor
-            let w = Int(screen.frame.width * scale), h = Int(screen.frame.height * scale)
-            let hz = max(screen.maximumFramesPerSecond, 60)
-            modes.append("\(w)x\(h)@\(hz)")
-            let input = InputTranslator(scanout: i) { [weak self] device, events in
-                self?.control.send(Proto.input(device, events))
-            }
-            let win = ScreenWindow(screen: screen, input: input)
-            display.setLayer(win.view.layer!, for: UInt32(i))
-            windows.append(win)
-            NSLog("Underlay: scanout %d on %@ at %dx%d@%d", i, screen.localizedName, w, h, hz)
+        let screens = Screens.current()
+        var args: [String] = []
+        for slot in 0..<Screens.count {
+            let fallback = slot == Screens.builtIn ? Screens.builtInFallback : Screens.externalFallback
+            let mode = screens[slot].map(Screens.mode) ?? fallback
+            modes[slot] = mode
+            args += ["--display", mode.arg + (screens[slot] == nil ? ",off" : "")]
         }
 
         control.serve { [weak self] in
@@ -78,8 +74,7 @@ final class App: NSObject, NSApplicationDelegate {
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: options.underlayd)
-        p.arguments = options.passthrough + modes.flatMap { ["--display", $0] }
-            + ["--control", control.path, "--display-service", display.name]
+        p.arguments = options.passthrough + args + ["--control", control.path, "--display-service", display.name]
         p.terminationHandler = { [weak self] proc in
             NSLog("Underlay: underlayd exited with %d", proc.terminationStatus)
             DispatchQueue.main.async { self?.vmGone() }
@@ -89,11 +84,9 @@ final class App: NSObject, NSApplicationDelegate {
 
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
-        for w in windows {
-            w.makeKeyAndOrderFront(nil)
-            if !options.windowed { w.toggleFullScreen(nil) }
-        }
-        windows.first?.makeKey()
+        syncScreens(initial: true)
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in self?.syncScreens() }
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             if e.keyCode == 0x0C, e.modifierFlags.isSuperset(of: [.control, .option, .command]) {
@@ -120,8 +113,61 @@ final class App: NSObject, NSApplicationDelegate {
         usr1.resume()
         self.usr1 = usr1
     }
-    var usr1: DispatchSourceSignal?
-    var term: DispatchSourceSignal?
+
+    /// Gives every present screen a window and tells the guest which
+    /// scanouts have a display, at what mode.
+    func syncScreens(initial: Bool = false) {
+        let screens = Screens.current()
+        var changes: [Proto.DisplayState] = []
+        for slot in 0..<Screens.count {
+            let screen = screens[slot]
+            if let screen {
+                let mode = Screens.mode(screen)
+                if let w = windows[slot], w.screen != screen {
+                    close(slot)
+                }
+                if windows[slot] == nil {
+                    open(slot, on: screen)
+                    if !initial || modes[slot] != mode {
+                        changes.append(state(slot, mode, on: true))
+                    }
+                } else if modes[slot] != mode {
+                    windows[slot]!.setFrame(screen.frame, display: true)
+                    changes.append(state(slot, mode, on: true))
+                }
+                modes[slot] = mode
+                NSLog("Underlay: scanout %d on %@ at %@", slot, screen.localizedName, mode.arg)
+            } else if windows[slot] != nil {
+                close(slot)
+                changes.append(state(slot, modes[slot]!, on: false))
+                NSLog("Underlay: scanout %d disconnected", slot)
+            }
+        }
+        if !changes.isEmpty { control.send(Proto.displays(changes)) }
+        windows.values.first { $0.screen == NSScreen.main }?.makeKey()
+    }
+
+    func state(_ slot: Int, _ m: ScreenMode, on: Bool) -> Proto.DisplayState {
+        Proto.DisplayState(scanout: UInt32(slot), enabled: on, width: UInt32(m.width), height: UInt32(m.height),
+                           refreshHz: UInt32(m.hz), widthMM: UInt16(m.widthMM), heightMM: UInt16(m.heightMM))
+    }
+
+    func open(_ slot: Int, on screen: NSScreen) {
+        let input = InputTranslator(scanout: slot) { [weak self] device, events in
+            self?.control.send(Proto.input(device, events))
+        }
+        let win = ScreenWindow(screen: screen, input: input)
+        display.setLayer(win.view.layer!, for: UInt32(slot))
+        windows[slot] = win
+        win.makeKeyAndOrderFront(nil)
+        if !options.windowed { win.toggleFullScreen(nil) }
+    }
+
+    func close(_ slot: Int) {
+        display.setLayer(nil, for: UInt32(slot))
+        windows[slot]?.close()
+        windows[slot] = nil
+    }
 
     func fail(_ msg: String) -> Never {
         FileHandle.standardError.write("Underlay: \(msg)\n".data(using: .utf8)!)

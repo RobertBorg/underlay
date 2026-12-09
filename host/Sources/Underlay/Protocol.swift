@@ -7,7 +7,7 @@ enum Proto {
     static let absMax: Int32 = 32767
 
     enum Kind: UInt16 {
-        case hello = 1, input = 2, shown = 3, stop = 4
+        case hello = 1, input = 2, shown = 3, stop = 4, displays = 5
     }
 
     // Display channel message ids and the surfaces per scanout.
@@ -60,6 +60,26 @@ enum Proto {
     }
 
     static func stop() -> Data { frame(.stop, Data()) }
+
+    struct DisplayState {
+        var scanout: UInt32
+        var enabled: Bool
+        var width: UInt32
+        var height: UInt32
+        var refreshHz: UInt32
+        var widthMM: UInt16
+        var heightMM: UInt16
+    }
+
+    static func displays(_ states: [DisplayState]) -> Data {
+        var p = Data()
+        for d in states {
+            for v in [d.scanout, d.enabled ? 1 : 0, d.width, d.height, d.refreshHz] { p.append(le: v) }
+            p.append(le: d.widthMM)
+            p.append(le: d.heightMM)
+        }
+        return frame(.displays, p)
+    }
 }
 
 extension Data {

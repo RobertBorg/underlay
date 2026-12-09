@@ -32,7 +32,7 @@ final class DisplayChannel {
         }
     }
 
-    func setLayer(_ layer: CALayer, for scanout: UInt32) {
+    func setLayer(_ layer: CALayer?, for scanout: UInt32) {
         layersLock.lock()
         layers[scanout] = layer
         layersLock.unlock()
