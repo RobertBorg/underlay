@@ -65,3 +65,21 @@ reported but not gating. The Touch ID reference locker is swaylock.
 
 Revisit if a shell needs something from the host that a generic D-Bus
 property or a standard device cannot carry.
+
+## 4. Build on libkrun `stable-1.19.x`, in a fork
+
+*2026-12-09*
+
+libkrun `main` is 2.0: a new builder API, unstable by its own README, with
+no virtio-snd, no bundled EDK2, and its dmabuf display path only reachable
+through vhost-user, which is Linux-only. `stable-1.19.x` has the display,
+input, sound and EFI pieces this project needs, though each needs work:
+the display backend copies every frame through the CPU and has no fence,
+`SET_SCANOUT_BLOB` is not handled, and sound has only a PipeWire backend.
+
+The fork tracks `stable-1.19.x` with a short patch queue (PATCHES.md).
+Fixes are offered to the stable branch and, where 2.0 has the same code,
+to `main`.
+
+Revisit when 2.0 is released, or when its display API gains a handle
+type a macOS backend can present without a copy.
