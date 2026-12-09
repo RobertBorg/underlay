@@ -39,6 +39,9 @@ pub enum Kind {
     Shown = 3,
     /// App to VMM: shut the guest down. No payload.
     Stop = 4,
+    /// App to VMM: which scanouts have a display, at what mode. A
+    /// [`DisplayState`] per scanout that changed.
+    Displays = 5,
 }
 
 impl Kind {
@@ -48,6 +51,7 @@ impl Kind {
             2 => Kind::Input,
             3 => Kind::Shown,
             4 => Kind::Stop,
+            5 => Kind::Displays,
             _ => return None,
         })
     }
@@ -97,6 +101,21 @@ pub struct Event {
 
 pub const EVENT_LEN: usize = 8;
 
+/// One scanout's display: `u32 scanout, u32 enabled, u32 width, u32 height,
+/// u32 refresh Hz, u16 width mm, u16 height mm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DisplayState {
+    pub scanout: u32,
+    pub enabled: bool,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub width_mm: u16,
+    pub height_mm: u16,
+}
+
+pub const DISPLAY_STATE_LEN: usize = 24;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
     Hello {
@@ -115,6 +134,7 @@ pub enum Frame {
         host_time_ns: u64,
     },
     Stop,
+    Displays(Vec<DisplayState>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -156,6 +176,7 @@ impl Frame {
             Frame::Input { .. } => Kind::Input,
             Frame::Shown { .. } => Kind::Shown,
             Frame::Stop => Kind::Stop,
+            Frame::Displays(_) => Kind::Displays,
         }
     }
 
@@ -190,6 +211,15 @@ impl Frame {
                 out.extend_from_slice(&host_time_ns.to_le_bytes());
             }
             Frame::Stop => {}
+            Frame::Displays(states) => {
+                for d in states {
+                    for v in [d.scanout, d.enabled as u32, d.width, d.height, d.refresh_hz] {
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                    out.extend_from_slice(&d.width_mm.to_le_bytes());
+                    out.extend_from_slice(&d.height_mm.to_le_bytes());
+                }
+            }
         }
         let len = (out.len() - start - HEADER_LEN) as u32;
         out[start..start + 4].copy_from_slice(&len.to_le_bytes());
@@ -258,6 +288,26 @@ impl Frame {
                 }
                 Frame::Stop
             }
+            Kind::Displays => {
+                if !p.len().is_multiple_of(DISPLAY_STATE_LEN) {
+                    return Err(bad);
+                }
+                let states = p
+                    .as_chunks::<DISPLAY_STATE_LEN>()
+                    .0
+                    .iter()
+                    .map(|d| DisplayState {
+                        scanout: u32_at(d, 0),
+                        enabled: u32_at(d, 4) != 0,
+                        width: u32_at(d, 8),
+                        height: u32_at(d, 12),
+                        refresh_hz: u32_at(d, 16),
+                        width_mm: u16::from_le_bytes([d[20], d[21]]),
+                        height_mm: u16::from_le_bytes([d[22], d[23]]),
+                    })
+                    .collect();
+                Frame::Displays(states)
+            }
         };
         Ok((frame, HEADER_LEN + len))
     }
@@ -311,6 +361,22 @@ mod tests {
             host_time_ns: 1 << 40,
         });
         roundtrip(Frame::Stop);
+        roundtrip(Frame::Displays(vec![
+            DisplayState {
+                scanout: 0,
+                enabled: false,
+                ..Default::default()
+            },
+            DisplayState {
+                scanout: 1,
+                enabled: true,
+                width: 2560,
+                height: 1440,
+                refresh_hz: 120,
+                width_mm: 597,
+                height_mm: 336,
+            },
+        ]));
     }
 
     #[test]
