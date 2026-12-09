@@ -27,6 +27,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
 | `dist/` | Entitlements, launchd agent, signing | not started |
 | `vendor/libkrun` | libkrun, a pinned fork, as a submodule | not started |
+| `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` | |
 | `docs/` | The documents | |
 
 Changes to the desktop itself go to `seg6/dotfiles` as pull requests, in a

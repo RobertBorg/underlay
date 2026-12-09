@@ -1,9 +1,58 @@
 # Patches
 
-Patches carried on upstream projects, rebased weekly, each with its
-upstream pull request and its state. A patch stays here only while its
-review runs.
+Patches carried on upstream projects, as a series under
+`patches/<component>/` that applies with `git am` (`git apply` for Mesa)
+on the base named here. They are rebased weekly, each with its upstream
+pull request and its state; a patch stays here only while its review
+runs.
 
-| Project | Patch | Upstream | State |
-|---|---|---|---|
-| | none yet | | |
+## libkrun
+
+Base: `stable-1.19.x` at 9624b41 (v1.19.8). Build with `EFI=1 GPU=1
+INPUT=1` against the virglrenderer below.
+
+| Patch | What | Upstream |
+|---|---|---|
+| `0001-rutabaga-map-shm-blobs…` | Map the shm fd upstream virglrenderer exports for a blob; that address goes to `hv_vm_map`. Unmapped at unref | not yet offered |
+| `0002-virtio-gpu-accept-cursor…` | `UPDATE_CURSOR`/`MOVE_CURSOR` answer OK instead of panicking | not yet offered |
+| `0003-virtio-gpu-handle-SET_SCANOUT_BLOB` | Scan out blob resources: validate, copy rows from the host mapping on flush, reconfigure only on mode changes | not yet offered |
+
+The launcher passes `VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL |
+VIRGLRENDERER_RENDER_SERVER | VIRGLRENDERER_THREAD_SYNC |
+VIRGLRENDERER_USE_ASYNC_FENCE_CB`. Without `THREAD_SYNC` upstream creates
+no fence eventfd and no sync thread, and the guest waits on fences
+forever.
+
+## virglrenderer
+
+Base: `main` at b3a13ac. Build with `-Dvenus=true -Dvrend=false
+-Drender-server-mode=thread`; meson needs Python with `mako`.
+
+| Patch | What | Upstream |
+|---|---|---|
+| `0001-venus-let-macOS-guests-share-memory-as-LINEAR-dma-bufs` | Emulated fd/dma-buf external memory and LINEAR-only DRM format modifiers over host-pointer shm (decision 6) | not yet offered |
+
+## Mesa (KosmicKrisp)
+
+Base: `mesa-26.3.1`. Build KosmicKrisp alone:
+`-Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false
+-Degl=disabled -Dglx=disabled -Dgbm=disabled -Dplatforms= -Dllvm=enabled`.
+
+| Patch | What | Upstream |
+|---|---|---|
+| `0001-kosmickrisp-linear-color-attachments` | Allow color attachments on linear images; refuse input attachments on them instead, and keep their attachment views out of array types | not offered: Mesa takes no agent-written contributions; to be rewritten by hand first |
+
+## Guest kernel
+
+`guest/kernel` is Arch Linux ARM's `linux-aarch64` 7.3.8 recipe as
+`linux-underlay`, with `underlay.config` merged over its config. 7.2 or
+later is required: `VIRTIO_GPU_F_BLOB_ALIGNMENT` makes the guest align
+host-visible blobs to the 16 KiB pages Hypervisor.framework maps, and
+without it `hv_vm_map` fails.
+
+## Guest environment
+
+Until KosmicKrisp has transform feedback, the guest sets
+`MESA_LOADER_DRIVER_OVERRIDE=zink`, `MESA_GL_VERSION_OVERRIDE=4.6`,
+`MESA_GLES_VERSION_OVERRIDE=3.2` and `MESA_GLSL_VERSION_OVERRIDE=460` for
+every login.

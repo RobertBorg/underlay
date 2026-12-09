@@ -1,0 +1,196 @@
+From bbbb9dbacf533944128b307b1898af6f0da45300 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 09:50:56 +0100
+Subject: [PATCH 3/3] virtio/gpu: handle SET_SCANOUT_BLOB
+
+Compositors scan out blob resources, and the command panicked. Validate
+the format, stride and size against the resource, enable the scanout, and
+on flush copy rows from the blob's host mapping at the given stride and
+offset into the display backend's frame. Reconfigure the backend only
+when the size or format changes, not on every page flip.
+---
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 129 ++++++++++++++++++++++-
+ src/devices/src/virtio/gpu/worker.rs     |  12 ++-
+ 2 files changed, 137 insertions(+), 4 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 2db6e6e..430412e 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -151,6 +151,16 @@ pub struct VirtioGpuScanout {
+     resource_id: u32,
+     width: u32,
+     height: u32,
++    /// Set for a blob scanout: where the first plane lives in the blob.
++    blob: Option<BlobPlane>,
++}
++
++#[derive(Clone, Copy)]
++struct BlobPlane {
++    /// virtio-gpu format code, to tell a page flip from a mode change.
++    format: u32,
++    stride: u32,
++    offset: u32,
+ }
+ 
+ pub struct VirtioGpu {
+@@ -507,10 +517,122 @@ impl VirtioGpu {
+             resource_id,
+             width,
+             height,
++            blob: None,
++        });
++        Ok(OkNoData)
++    }
++
++    /// A scanout backed by a blob resource: what a guest compositor sets when
++    /// it scans out a GPU-rendered buffer. The blob's host mapping is read on
++    /// flush; the format, size and stride come with the command because a blob
++    /// carries none of them.
++    #[allow(clippy::too_many_arguments)]
++    pub fn set_scanout_blob(
++        &mut self,
++        scanout_id: u32,
++        resource_id: u32,
++        width: u32,
++        height: u32,
++        format: u32,
++        stride: u32,
++        offset: u32,
++    ) -> VirtioGpuResult {
++        if resource_id == 0 {
++            return self.set_scanout(scanout_id, 0, 0, 0);
++        }
++        let format_code = format;
++        let format = ResourceFormat::try_from(format).map_err(|_| {
++            warn!("Unsupported blob scanout format {format}");
++            ErrUnspec
++        })?;
++        let bpp = ResourceFormat::BYTES_PER_PIXEL as u32;
++        if stride < width.saturating_mul(bpp) {
++            warn!("Blob scanout stride {stride} too small for width {width}");
++            return Err(ErrUnspec);
++        }
++        let needed = u64::from(offset) + u64::from(stride) * u64::from(height);
++        let resource_size = self
++            .resources
++            .get(&resource_id)
++            .ok_or(ErrInvalidResourceId)?
++            .size;
++        if needed > resource_size {
++            warn!("Blob scanout needs {needed} bytes, resource {resource_id} has {resource_size}");
++            return Err(ErrUnspec);
++        }
++
++        let scanout = self
++            .scanouts
++            .get_mut(scanout_id as usize)
++            .ok_or(ErrInvalidScanoutId)?;
++        // A page flip keeps the mode; only a change needs the backend.
++        let same_mode = scanout.as_ref().is_some_and(|s| {
++            s.width == width
++                && s.height == height
++                && s.blob.is_some_and(|b| b.format == format_code)
++        });
++        if let Some(old) = scanout.as_ref().map(|s| s.resource_id) {
++            if let Some(old) = self.resources.get_mut(&old) {
++                old.scanouts.disable(scanout_id);
++            }
++        }
++        let resource = self
++            .resources
++            .get_mut(&resource_id)
++            .ok_or(ErrInvalidResourceId)?;
++        resource.scanouts.enable(scanout_id);
++
++        let display_info = self
++            .displays
++            .get(scanout_id as usize)
++            .ok_or(ErrInvalidScanoutId)?;
++        if !same_mode {
++            self.display_backend.configure_scanout(
++                scanout_id,
++                display_info.width,
++                display_info.height,
++                width,
++                height,
++                format,
++            )?;
++        }
++        self.scanouts[scanout_id as usize] = Some(VirtioGpuScanout {
++            resource_id,
++            width,
++            height,
++            blob: Some(BlobPlane {
++                format: format_code,
++                stride,
++                offset,
++            }),
+         });
+         Ok(OkNoData)
+     }
+ 
++    fn read_blob_resource(
++        rutabaga: &Rutabaga,
++        resource_id: u32,
++        scanout: &VirtioGpuScanout,
++        plane: BlobPlane,
++        output: &mut [u8],
++    ) -> RutabagaResult<()> {
++        let base = rutabaga.map_ptr(resource_id)? as *const u8;
++        let row = scanout.width as usize * ResourceFormat::BYTES_PER_PIXEL;
++        for y in 0..scanout.height as usize {
++            let dst = &mut output[y * row..(y + 1) * row];
++            // SAFETY: set_scanout_blob checked that offset + stride * height fits
++            // the blob, and the mapping lives as long as the resource.
++            let src = unsafe {
++                std::slice::from_raw_parts(
++                    base.add(plane.offset as usize + y * plane.stride as usize),
++                    row,
++                )
++            };
++            dst.copy_from_slice(src);
++        }
++        Ok(())
++    }
++
+     // The resource can be larger than the scanout, but the frame only holds
+     // the scanout.
+     fn read_2d_resource(
+@@ -551,7 +673,12 @@ impl VirtioGpu {
+                 continue;
+             };
+             let (frame_id, buffer) = self.display_backend.alloc_frame(scanout_id)?;
+-            let read = Self::read_2d_resource(&mut self.rutabaga, resource, scanout, buffer);
++            let read = match scanout.blob {
++                Some(plane) => {
++                    Self::read_blob_resource(&self.rutabaga, resource_id, scanout, plane, buffer)
++                }
++                None => Self::read_2d_resource(&mut self.rutabaga, resource, scanout, buffer),
++            };
+             // Present the frame even if the read failed: the display API has no
+             // way to release it, and a backend may not hand out another one.
+             self.display_backend
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index 64a6b61..0e17c46 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -333,9 +333,15 @@ impl Worker {
+                     mem,
+                 )
+             }
+-            GpuCommand::SetScanoutBlob(_info) => {
+-                panic!("virtio_gpu: GpuCommand::SetScanoutBlob unimplemented");
+-            }
++            GpuCommand::SetScanoutBlob(info) => virtio_gpu.set_scanout_blob(
++                info.scanout_id,
++                info.resource_id,
++                info.width,
++                info.height,
++                info.format,
++                info.strides[0],
++                info.offsets[0],
++            ),
+             GpuCommand::ResourceMapBlob(info) => {
+                 let resource_id = info.resource_id;
+                 let offset = info.offset;

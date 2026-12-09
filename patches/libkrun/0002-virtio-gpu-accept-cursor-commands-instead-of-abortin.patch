@@ -1,0 +1,33 @@
+From 949f673e1603dd2f0774261e6578f655aba6e030 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 09:50:56 +0100
+Subject: [PATCH 2/3] virtio/gpu: accept cursor commands instead of aborting
+
+UPDATE_CURSOR and MOVE_CURSOR panicked, which takes the whole VMM down as
+soon as a compositor sets a hardware cursor. Answer them with OK_NODATA
+until the cursor plane is shown; guests draw the cursor themselves.
+---
+ src/devices/src/virtio/gpu/worker.rs | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index f32d68e..64a6b61 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -191,12 +191,10 @@ impl Worker {
+                 }
+             }
+             GpuCommand::ResourceDetachBacking(info) => virtio_gpu.detach_backing(info.resource_id),
+-            GpuCommand::UpdateCursor(_info) => {
+-                panic!("virtio_gpu: GpuCommand:UpdateCursor unimplemented");
+-            }
+-            GpuCommand::MoveCursor(_info) => {
+-                panic!("virtio_gpu: GpuCommand::MoveCursor unimplemented");
+-            }
++            // The cursor plane is not shown yet; accept it rather than abort
++            // the VMM. Guests should draw the cursor themselves until it is.
++            GpuCommand::UpdateCursor(_info) => Ok(GpuResponse::OkNoData),
++            GpuCommand::MoveCursor(_info) => Ok(GpuResponse::OkNoData),
+             GpuCommand::ResourceAssignUuid(info) => {
+                 let resource_id = info.resource_id;
+                 virtio_gpu.resource_assign_uuid(resource_id)
