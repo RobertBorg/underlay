@@ -16,6 +16,7 @@ INPUT=1` against the virglrenderer below.
 | `0001-rutabaga-map-shm-blobs…` | Map the shm fd upstream virglrenderer exports for a blob; that address goes to `hv_vm_map`. Unmapped at unref | not yet offered |
 | `0002-virtio-gpu-accept-cursor…` | `UPDATE_CURSOR`/`MOVE_CURSOR` answer OK instead of panicking | not yet offered |
 | `0003-virtio-gpu-handle-SET_SCANOUT_BLOB` | Scan out blob resources: validate, copy rows from the host mapping on flush, reconfigure only on mode changes | not yet offered |
+| `0004-display-let-backends-show-blob-scanouts-in-place` | `KRUN_DISPLAY_FEATURE_BLOB_SCANOUT`: `present_blob` hands the backend the blob's host memory instead of copying it; `release_blob` before unmap. Older vtables still accepted | not yet offered |
 
 The launcher passes `VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL |
 VIRGLRENDERER_RENDER_SERVER | VIRGLRENDERER_THREAD_SYNC |

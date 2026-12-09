@@ -1,0 +1,371 @@
+From 09becf7e44fffcd50f751a29e564ee4376bbdbef Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 10:01:18 +0100
+Subject: [PATCH 4/4] display: let backends show blob scanouts in place
+
+A blob scanout is already in host memory, mapped for the guest, yet the
+GPU device copied every frame of it row by row into a frame from
+alloc_frame, and the backend copied it again to show it: two full-frame
+CPU copies per frame, most of the VMM's CPU while anything animates.
+
+Add KRUN_DISPLAY_FEATURE_BLOB_SCANOUT with two methods. present_blob
+hands the backend the blob's host address, size, stride, offset and
+format; the backend must be done reading it when it returns, since the
+guest may draw into it again. release_blob says a resource passed to it
+is about to be unmapped. Backends without the feature keep the copy.
+
+krun_set_display_backend accepts the shorter vtable of callers built
+before this, with the new methods read as NULL.
+---
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 55 +++++++++++++++++++++++-
+ src/display/libkrun_display.h            | 52 ++++++++++++++++++++++
+ src/display/src/c_to_rust.rs             | 37 +++++++++++++++-
+ src/display/src/lib.rs                   |  2 +
+ src/display/src/rust_to_c.rs             | 22 +++++++++-
+ src/libkrun/src/lib.rs                   | 20 ++++++---
+ 6 files changed, 180 insertions(+), 8 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 430412e..948e21f 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -1,4 +1,4 @@
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::env;
+ use std::io::IoSliceMut;
+ #[cfg(target_os = "linux")]
+@@ -172,6 +172,8 @@ pub struct VirtioGpu {
+     scanouts: [Option<VirtioGpuScanout>; VIRTIO_GPU_MAX_SCANOUTS as usize],
+     displays: Box<[DisplayInfo]>,
+     display_backend: DisplayBackendInstance,
++    /// Resources the display backend has been shown in place, to release at unref.
++    blob_presented: BTreeSet<u32>,
+ }
+ 
+ impl VirtioGpu {
+@@ -373,6 +375,7 @@ impl VirtioGpu {
+             scanouts: Default::default(),
+             displays,
+             display_backend,
++            blob_presented: BTreeSet::new(),
+             #[cfg(target_os = "macos")]
+             map_sender,
+         }
+@@ -452,6 +455,13 @@ impl VirtioGpu {
+             self.rutabaga.unmap(resource_id)?;
+         }
+ 
++        // The backend may hold the blob's memory; let go before it is unmapped.
++        if self.blob_presented.remove(&resource_id) {
++            if let Err(e) = self.display_backend.release_blob(resource_id) {
++                log::warn!("Display backend failed to release resource {resource_id}: {e}");
++            }
++        }
++
+         self.rutabaga.unref_resource(resource_id)?;
+         Ok(OkNoData)
+     }
+@@ -609,6 +619,43 @@ impl VirtioGpu {
+         Ok(OkNoData)
+     }
+ 
++    /// Hands a blob scanout to the display backend in place, without copying it.
++    #[cfg(target_os = "macos")]
++    #[allow(clippy::too_many_arguments)]
++    fn present_blob(
++        &mut self,
++        resource_id: u32,
++        size: u64,
++        scanout_id: u32,
++        width: u32,
++        height: u32,
++        plane: BlobPlane,
++        rect: &Rect,
++    ) -> std::result::Result<(), GpuResponse> {
++        let host_ptr = self.rutabaga.map_ptr(resource_id).map_err(|e| {
++            log::error!("No host mapping for scanout resource {resource_id}: {e}");
++            ErrUnspec
++        })?;
++        let blob = krun_display::Blob {
++            resource_id,
++            format: plane.format,
++            width,
++            height,
++            stride: plane.stride,
++            offset: plane.offset,
++            host_ptr: host_ptr as *mut c_void,
++            size,
++        };
++        self.display_backend
++            .present_blob(scanout_id, &blob, Some(rect))
++            .map_err(|e| {
++                log::error!("Failed to present resource {resource_id} on scanout {scanout_id}: {e}");
++                ErrUnspec
++            })?;
++        self.blob_presented.insert(resource_id);
++        Ok(())
++    }
++
+     fn read_blob_resource(
+         rutabaga: &Rutabaga,
+         resource_id: u32,
+@@ -672,6 +719,12 @@ impl VirtioGpu {
+             let Some(Some(scanout)) = self.scanouts.get(scanout_id as usize) else {
+                 continue;
+             };
++            #[cfg(target_os = "macos")]
++            if let (Some(plane), true) = (scanout.blob, self.display_backend.supports_blob()) {
++                let (width, height) = (scanout.width, scanout.height);
++                self.present_blob(resource_id, resource.size, scanout_id, width, height, plane, &rect)?;
++                continue;
++            }
+             let (frame_id, buffer) = self.display_backend.alloc_frame(scanout_id)?;
+             let read = match scanout.blob {
+                 Some(plane) => {
+diff --git a/src/display/libkrun_display.h b/src/display/libkrun_display.h
+index 294b3a6..fe16116 100644
+--- a/src/display/libkrun_display.h
++++ b/src/display/libkrun_display.h
+@@ -39,6 +39,14 @@ extern "C" {
+  */
+ #define KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER 1
+ 
++/**
++ * Indicates support for showing blob scanouts in place.
++ * If supported, the implementation must also provide `present_blob` and `release_blob`. Blob
++ * scanouts are then handed over as host memory instead of being copied into frames from
++ * `alloc_frame`; other scanouts still use `alloc_frame` and `present_frame`.
++ */
++#define KRUN_DISPLAY_FEATURE_BLOB_SCANOUT 2
++
+ /**
+  * Called to create a display instance.
+  *
+@@ -162,12 +170,56 @@ typedef int32_t (*krun_display_present_frame_fn)(void *instance, uint32_t scanou
+  * krun_set_display_backend. The user of the library *MUST* zero initialize this struct to make all (future) unset
+  * fields NULL.
+  */
++/**
++ * A guest buffer being scanned out, in host memory.
++ *
++ * "resource_id" - The virtio-gpu resource the buffer belongs to; stable until `release_blob`.
++ * "host_ptr"    - Start of the resource in host memory, page aligned. Mapped until `release_blob`.
++ * "size"        - Size of the resource in bytes, a multiple of the host page size.
++ * "offset"      - Byte offset of the first pixel from `host_ptr`.
++ * "stride"      - Bytes between the starts of two rows.
++ * "width", "height", "format" - The scanout's size and pixel format (KRUN_DISPLAY_FORMAT_*).
++ */
++struct krun_display_blob {
++    uint32_t resource_id;
++    uint32_t format;
++    uint32_t width;
++    uint32_t height;
++    uint32_t stride;
++    uint32_t offset;
++    void *host_ptr;
++    uint64_t size;
++};
++
++/**
++ * Shows a guest buffer on a scanout.
++ *
++ * The guest may write to the buffer again as soon as this returns, so the implementation must
++ * have finished reading it (or taken its own copy) by then. "damage_area" is as for
++ * `present_frame`.
++ *
++ * Returns:
++ *  Zero on success or a negative error code (KRUN_DISPLAY_ERR_*) otherwise.
++ */
++typedef int32_t (*krun_display_present_blob_fn)(void *instance, uint32_t scanout_id, const struct krun_display_blob *blob, const struct krun_rect *damage_area);
++
++/**
++ * Tells the implementation a resource passed to `present_blob` is gone: its memory is about to be
++ * unmapped and any state kept for it must be dropped.
++ *
++ * Returns:
++ *  Zero on success or a negative error code (KRUN_DISPLAY_ERR_*) otherwise.
++ */
++typedef int32_t (*krun_display_release_blob_fn)(void *instance, uint32_t resource_id);
++
+ struct krun_display_basic_framebuffer_vtable {
+     krun_display_destroy_fn             destroy; // (optional)
+     krun_display_disable_scanout_fn     disable_scanout; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+     krun_display_configure_scanout_fn   configure_scanout; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+     krun_display_alloc_frame_fn         alloc_frame; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+     krun_display_present_frame_fn       present_frame; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
++    krun_display_present_blob_fn        present_blob; // Required by KRUN_DISPLAY_FEATURE_BLOB_SCANOUT
++    krun_display_release_blob_fn        release_blob; // Required by KRUN_DISPLAY_FEATURE_BLOB_SCANOUT
+ };
+ 
+ union krun_display_vtable {
+diff --git a/src/display/src/c_to_rust.rs b/src/display/src/c_to_rust.rs
+index a15a5bb..37f3cba 100644
+--- a/src/display/src/c_to_rust.rs
++++ b/src/display/src/c_to_rust.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBasicFramebufferVtable,
++    Blob, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBasicFramebufferVtable,
+     DisplayFeatures, DisplayVtable, Rect, ResourceFormat, header,
+ };
+ use log::{error, warn};
+@@ -45,6 +45,7 @@ macro_rules! method_call {
+ pub struct DisplayBackendInstance {
+     instance: *mut c_void,
+     vtable: DisplayBasicFramebufferVtable,
++    blob: bool,
+ }
+ 
+ // By design the struct is !Send and !Sync to allow for the implementation to safely assume that
+@@ -130,6 +131,29 @@ impl DisplayBackendBasicFramebuffer for DisplayBackendInstance {
+             }
+         }
+     }
++
++    fn supports_blob(&self) -> bool {
++        self.blob
++    }
++
++    fn present_blob(
++        &mut self,
++        scanout_id: u32,
++        blob: &Blob,
++        rect: Option<&Rect>,
++    ) -> Result<(), DisplayBackendError> {
++        into_rust_result! {
++            method_call!{
++                self.present_blob(scanout_id, blob as *const _, rect.map(|r| r as *const _).unwrap_or(null()))
++            }
++        }
++    }
++
++    fn release_blob(&mut self, resource_id: u32) -> Result<(), DisplayBackendError> {
++        into_rust_result! {
++            method_call!{ self.release_blob(resource_id) }
++        }
++    }
+ }
+ 
+ #[derive(Copy, Clone)]
+@@ -158,6 +182,8 @@ impl DisplayBackend<'_> {
+             instance,
+             // SAFETY: we have checked the feature flags, so basic_framebuffer should be populated
+             vtable: unsafe { self.vtable.basic_framebuffer },
++            blob: DisplayFeatures::from_bits_retain(self.features)
++                .contains(DisplayFeatures::BLOB_SCANOUT),
+         })
+     }
+ 
+@@ -183,6 +209,15 @@ impl DisplayBackend<'_> {
+                     error!("Missing required methods for BASIC_FRAMEBUFFER");
+                     return false;
+                 }
++            } else if feature.contains(DisplayFeatures::BLOB_SCANOUT) {
++                // SAFETY: as above; BLOB_SCANOUT extends the basic framebuffer vtable.
++                if unsafe {
++                    self.vtable.basic_framebuffer.present_blob.is_none()
++                        || self.vtable.basic_framebuffer.release_blob.is_none()
++                } {
++                    error!("Missing required methods for BLOB_SCANOUT");
++                    return false;
++                }
+             } else {
+                 warn!("Unknown display features ({feature:x}) will be ignored")
+             }
+diff --git a/src/display/src/lib.rs b/src/display/src/lib.rs
+index 2297951..85f9283 100644
+--- a/src/display/src/lib.rs
++++ b/src/display/src/lib.rs
+@@ -20,6 +20,7 @@ mod header {
+ bitflags! {
+     pub struct DisplayFeatures: u64 {
+         const BASIC_FRAMEBUFFER = header::KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER as u64;
++        const BLOB_SCANOUT = header::KRUN_DISPLAY_FEATURE_BLOB_SCANOUT as u64;
+     }
+ }
+ 
+@@ -78,3 +79,4 @@ impl TryFrom<u32> for ResourceFormat {
+ pub type DisplayVtable = header::krun_display_vtable;
+ pub type DisplayBasicFramebufferVtable = header::krun_display_basic_framebuffer_vtable;
+ pub type Rect = header::krun_rect;
++pub type Blob = header::krun_display_blob;
+diff --git a/src/display/src/rust_to_c.rs b/src/display/src/rust_to_c.rs
+index 7bee37a..af40e25 100644
+--- a/src/display/src/rust_to_c.rs
++++ b/src/display/src/rust_to_c.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    DisplayBackend, DisplayBackendError, DisplayBasicFramebufferVtable, DisplayFeatures,
++    Blob, DisplayBackend, DisplayBackendError, DisplayBasicFramebufferVtable, DisplayFeatures,
+     DisplayVtable, Rect, ResourceFormat,
+ };
+ use log::error;
+@@ -33,6 +33,24 @@ pub trait DisplayBackendBasicFramebuffer {
+         frame_id: u32,
+         rect: Option<&Rect>,
+     ) -> Result<(), DisplayBackendError>;
++
++    /// Whether `present_blob` and `release_blob` are implemented.
++    fn supports_blob(&self) -> bool {
++        false
++    }
++
++    fn present_blob(
++        &mut self,
++        _scanout_id: u32,
++        _blob: &Blob,
++        _rect: Option<&Rect>,
++    ) -> Result<(), DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
++
++    fn release_blob(&mut self, _resource_id: u32) -> Result<(), DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
+ }
+ 
+ pub trait IntoDisplayBackend<T: Sync> {
+@@ -144,6 +162,8 @@ impl<T: Sync, I: DisplayBackendBasicFramebuffer + DisplayBackendNew<T>> IntoDisp
+                     present_frame: Some(present_frame::<I>),
+                     alloc_frame: Some(alloc_frame::<I>),
+                     disable_scanout: Some(disable_scanout_fb::<I>),
++                    present_blob: None,
++                    release_blob: None,
+                 },
+             },
+         }
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index cd98467..dff0399 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -1615,14 +1615,24 @@ pub extern "C" fn krun_set_display_backend(
+     vtable: *const c_void,
+     vtable_size: usize,
+ ) -> i32 {
+-    if vtable_size < size_of::<DisplayBackend>() {
++    // Callers built before KRUN_DISPLAY_FEATURE_BLOB_SCANOUT pass a vtable without its two
++    // methods; the missing tail reads as NULL.
++    const BLOB_METHODS_SIZE: usize = 2 * size_of::<usize>();
++    if vtable_size < size_of::<DisplayBackend>() - BLOB_METHODS_SIZE {
+         return -libc::EINVAL;
+     }
+ 
+-    // SAFETY: We have checked the vtable size is fine, otherwise we have to trust the user. Just
+-    // to be extra careful, this uses read_unaligned, but we could probably get away with ptr::read.
+-    let display_backend: DisplayBackend =
+-        unsafe { std::ptr::read_unaligned(vtable as *const DisplayBackend) };
++    // SAFETY: an all-zero DisplayBackend is valid (integers, null pointers, None). We copy no
++    // more than the caller says it has, and no more than the struct holds; otherwise we have to
++    // trust the user.
++    let mut display_backend: DisplayBackend = unsafe { std::mem::zeroed() };
++    unsafe {
++        std::ptr::copy_nonoverlapping(
++            vtable as *const u8,
++            (&raw mut display_backend) as *mut u8,
++            vtable_size.min(size_of::<DisplayBackend>()),
++        )
++    };
+ 
+     if !display_backend.verify() {
+         return -libc::EINVAL;
