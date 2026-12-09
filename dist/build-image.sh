@@ -10,7 +10,8 @@
 # PKGDIR holds the packages to install (linux-underlay, underlay-guest).
 # CONFDIR, if given, is copied to the share as it is: image.conf, and
 # customize.sh with whatever it needs (see guest/image/build-image.sh).
-# The VM's network comes from gvproxy (GVPROXY, or on PATH).
+# The VM's network comes from gvproxy (GVPROXY, or the one vendor/build.sh
+# builds).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 size=8g conf= log=
@@ -23,7 +24,8 @@ while getopts k:i:p:o:s:c:l: o; do
 done
 : "${kernel:?-k}" "${initrd:?-i}" "${pkgs:?-p}" "${out:?-o}"
 [ -e "$out" ] && { echo "$out exists" >&2; exit 1; }
-gvproxy=${GVPROXY:-$(command -v gvproxy)}
+gvproxy=${GVPROXY:-$root/target/vendor/prefix/bin/gvproxy}
+[ -x "$gvproxy" ] || { echo "no gvproxy at $gvproxy (vendor/build.sh gvproxy, or set GVPROXY)" >&2; exit 1; }
 underlayd=${UNDERLAYD:-$root/target/release/underlayd}
 
 work=$(mktemp -d)
