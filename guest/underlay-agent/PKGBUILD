@@ -1,0 +1,34 @@
+# The guest agent, built from the Rust workspace this directory is in
+# (crates/underlay-agent): makepkg runs here, in a checkout of the repo.
+pkgname=underlay-agent
+pkgver=0.1.0
+pkgrel=2
+pkgdesc="Underlay's guest agent: power off and the clock, on the host's word"
+arch=('aarch64')
+url="https://github.com/seg6/underlay"
+license=('Apache-2.0')
+depends=('gcc-libs' 'glibc' 'systemd')
+makedepends=('cargo')
+install=underlay-agent.install
+source=('underlay-agent.service')
+sha256sums=('SKIP')
+options=('!lto')
+
+_workspace() { cd "$startdir/../.."; }
+
+prepare() {
+  _workspace
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  _workspace
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release -p underlay-agent
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/underlay-agent" "$pkgdir/usr/lib/underlay/underlay-agent"
+  install -Dm644 underlay-agent.service "$pkgdir/usr/lib/systemd/system/underlay-agent.service"
+}

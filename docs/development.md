@@ -37,16 +37,17 @@ crates build for `aarch64-unknown-linux-gnu`.
 
 | Path | Contents | State |
 |---|---|---|
-| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames` |
+| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, later the notch, Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock |
+| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames`, `boot`, `gpu` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointer |
-| `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel |
-| `crates/underlay-agent` | Guest service: notch, Wi-Fi and Bluetooth state, power, clipboard | not started |
+| `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel, agent channel |
 | `crates/underlay-probe` | Guest Wayland client the harness drives for frames and latency | not started |
 | `host/` | The Swift app: window, input capture, hardware sources, Touch ID | full-screen window per display, keyboard and pointer |
 | `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
 | `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
 | `guest/image` | The image builder: installs Arch Linux ARM and our packages onto a disk, in a VM | builds an image that boots by EFI |
-| `guest/underlay-guest` | Package: the guest's settings for Underlay (GL through Zink, paced flips, growing the disk, console font, first-boot account) | builds |
+| `guest/underlay-agent` | Package: the agent and its service, built from the workspace | builds |
+| `guest/underlay-guest` | Package: the guest's settings for Underlay (GL through Zink, paced flips, growing the disk, console font, first-boot account, boot without waits, power key) | builds |
 | `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
 | `dist/` | Entitlements, signing, the image build, the app bundle | development build, image build, bundle |
 | `vendor/build.sh` | Builds libkrun, virglrenderer and KosmicKrisp from upstream at pinned commits with `patches/` applied, into `target/vendor/` | builds |

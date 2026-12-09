@@ -1,0 +1,18 @@
+[package]
+name = "underlay-agent"
+description = "The guest's side of Underlay: power off and the clock, on the host's word"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Only the guest build does anything; on the Mac it is a stub.
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+libc = "0.2"
+underlay-proto = { path = "../underlay-proto" }
+
+[lints]
+workspace = true

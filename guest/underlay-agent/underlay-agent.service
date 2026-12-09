@@ -1,0 +1,14 @@
+[Unit]
+Description=Underlay guest agent
+Documentation=https://github.com/seg6/underlay
+
+[Service]
+ExecStart=/usr/lib/underlay/underlay-agent
+Restart=always
+RestartSec=1
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -526,6 +526,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "underlay-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "underlay-proto",
+]
+
+[[package]]
 name = "underlay-bench"
 version = "0.1.0"
 dependencies = [

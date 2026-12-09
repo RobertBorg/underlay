@@ -268,3 +268,31 @@ follows is the Mac's (absolute positions from the app), so the two agree;
 a guest that warps the pointer or confines it does not move the Mac's.
 A compositor that draws its own cursor still works, under a hidden Mac
 cursor.
+
+## 11. A guest agent for what no device carries
+
+*2026-12-09*
+
+Two things the guest has to be told have no standard device. Shutting
+down: the power key is the only signal, and a desktop that takes it over
+(GNOME and KDE ask the user, or suspend) turns the app's quit into a
+dialog nobody answers before the app stops the VM anyway. The clock: the
+guest's counter is the Mac's, which stops while the Mac sleeps, so the
+guest wakes behind by however long it slept, until NTP catches up.
+
+`underlay-agent`, a small daemon in the guest (its own package, a
+dependency of `underlay-guest`), connects to the host over vsock and
+does what `underlayd` asks: power off past any inhibitor, and set the
+clock to the Mac's, which `underlayd` sends when the agent connects and
+when the app reports that the Mac woke. libkrun gives the guest a vsock
+device without TSI for it, connected to a Unix socket `underlayd`
+listens on. With no agent connected (a guest that does not run it), the
+power key is pressed as before.
+
+The alternatives were a QEMU guest agent, which needs a virtio-serial
+port libkrun does not have and a protocol much larger than this, and
+nothing: NTP for the clock and the power key for shutdown, which leaves
+both problems in place. The agent is where the D-Bus service of decision
+3 will live.
+
+Revisit if something the agent does gets a standard device.
