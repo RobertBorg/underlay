@@ -39,8 +39,13 @@ struct PowerState: Equatable {
         s.capacity = UInt32(clamping: int(d["CurrentCapacity"]) ?? 0)
         let mV = int(d["Voltage"]) ?? 0
         // mAh times mV is µWh; mA times mV is µW.
-        if let mAh = int(data["RemainingCapacity"]) { s.energyNowUWh = UInt32(clamping: mAh * mV) }
-        if let mAh = int(data["FullChargeCapacity"]) { s.energyFullUWh = UInt32(clamping: mAh * mV) }
+        // The energy left is put at the percentage macOS shows, not the raw
+        // gauge's (a few points apart), since bars in the guest work the
+        // percentage out from energy and should agree with the menu bar.
+        if let mAh = int(data["FullChargeCapacity"]) {
+            s.energyFullUWh = UInt32(clamping: mAh * mV)
+            s.energyNowUWh = UInt32(clamping: Int(s.energyFullUWh) * Int(s.capacity) / 100)
+        }
         s.powerNowUW = UInt32(clamping: abs(int(d["InstantAmperage"]) ?? int(d["Amperage"]) ?? 0) * mV)
         s.voltageNowUV = UInt32(clamping: mV * 1000)
         // Minutes, 65535 when macOS does not know yet.
