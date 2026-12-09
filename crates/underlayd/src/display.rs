@@ -393,7 +393,10 @@ impl Display {
     fn set_cursor(&mut self, id: u32, cursor: Option<&krun::krun_display_cursor>) -> Result<(), i32> {
         let Some(sink) = &self.sink else { return Ok(()) };
         let image = match cursor {
-            None => None,
+            None => {
+                log::debug!("scanout {id}: no cursor");
+                None
+            }
             Some(c) => {
                 let len = c.width as usize * c.height as usize * 4;
                 // SAFETY: libkrun passes `height` rows of `width` 4-byte pixels.
@@ -408,6 +411,13 @@ impl Display {
                         return Err(krun::DISPLAY_ERR_INVALID_PARAM);
                     }
                 }
+                log::debug!(
+                    "scanout {id}: cursor {}x{} format {}, {} pixels drawn",
+                    c.width,
+                    c.height,
+                    c.format,
+                    pixels.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count()
+                );
                 Some((c.width, c.height, c.hot_x, c.hot_y, pixels))
             }
         };

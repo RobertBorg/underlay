@@ -50,11 +50,16 @@ final class ScreenView: NSView {
         }
         window?.invalidateCursorRects(for: self)
         if let w = window, w.isKeyWindow, bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil)) {
-            (cursor ?? blank).set()
+            shownCursor.set()
         }
     }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: cursor ?? blank) }
+    /// While the guest has the pointer the Mac's cursor waits, parked, and
+    /// the overlay draws the guest's: a cursor set then would show at the
+    /// parking place, so it is the blank one.
+    private var shownCursor: NSCursor { capture.on ? blank : cursor ?? blank }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: shownCursor) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

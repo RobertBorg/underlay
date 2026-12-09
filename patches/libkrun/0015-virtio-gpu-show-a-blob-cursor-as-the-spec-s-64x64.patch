@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 18:55:22 +0100
+Subject: [PATCH] virtio/gpu: show a blob cursor as the spec's 64x64
+
+A compositor that allocates its cursor through GBM on virgl gets a blob
+resource, which has a size in bytes but no width or height. The cursor
+went to the backend as 0x0, so nothing was shown. The virtio spec makes
+cursor images 64x64; take that size for a blob.
+---
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 7cac8e7..fb090aa 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -45,6 +45,9 @@ use rutabaga_gfx::{
+ use utils::worker_message::WorkerMessage;
+ use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
+ 
++/// The side of the square cursor image the virtio spec gives the cursor queue.
++const CURSOR_SIZE: u32 = 64;
++
+ use super::{GpuError, Result};
+ use crate::virtio::display::{DisplayInfo, DisplayInfoEdid, PhysicalSize};
+ use crate::virtio::fs::ExportTable;
+@@ -733,8 +736,13 @@ impl VirtioGpu {
+             .resources
+             .get(&resource_id)
+             .ok_or(ErrInvalidResourceId)?;
+-        // Cursors are small; the guest's driver uses 64x64.
+-        let (width, height) = (resource.width.min(256), resource.height.min(256));
++        // Cursors are small; the guest's driver uses 64x64. A blob has no size of its own, so
++        // take the 64x64 the virtio spec gives cursors.
++        let (width, height) = if resource.size != 0 && resource.width == 0 {
++            (CURSOR_SIZE, CURSOR_SIZE)
++        } else {
++            (resource.width.min(256), resource.height.min(256))
++        };
+         let row = width as usize * ResourceFormat::BYTES_PER_PIXEL;
+         let mut pixels = vec![0u8; row * height as usize];
+         let read = if resource.size != 0 {
+-- 
+2.56.1
+

@@ -26,6 +26,7 @@ INPUT=1` against the virglrenderer below.
 | `0011-net-start-without-the-network-proxy-and-connect-when` | A unixgram backend whose proxy is not listening yet opens unconnected and connects from the guest's first frame, as after the proxy went away (0009), instead of failing activation, which panicked a vCPU and hung the guest | not yet offered; small and general, worth offering with 0009 |
 | `0012-snd-play-through-Core-Audio-on-macOS` | virtio-snd had only a PipeWire backend, which does not build on macOS; a Core Audio backend plays each output stream through a default output unit, converting the guest's format and rate | not yet offered; macOS-only and self-contained, worth offering with 0013 |
 | `0013-snd-record-from-the-default-input-on-macOS` | Capture streams record from the Mac's default input through an audio queue made only while the guest records, so the microphone is not held while idle | with 0012 |
+| `0015-virtio-gpu-show-a-blob-cursor-as-the-spec-s-64x64` | A cursor resource that is a blob (what a compositor gets from GBM on virgl) has no width or height; the cursor queue takes it as the spec's 64×64 instead of sending the backend a 0×0 image | upstreamable |
 
 The launcher passes `VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL |
 VIRGLRENDERER_RENDER_SERVER | VIRGLRENDERER_THREAD_SYNC |
