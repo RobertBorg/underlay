@@ -331,3 +331,26 @@ the guest's evdev takes under a millisecond, measured.
 
 Revisit if macOS's own gestures get in the way: they cannot be taken from
 the window server by an app.
+
+## 13. Media keys go to the guest; brightness stays with macOS
+
+*2026-12-09*
+
+While the app is in front, the volume, mute and playback keys go to the
+guest as the XF86 keys a Linux laptop's keyboard sends, and the function
+row's Mission Control, Spotlight, Launchpad, Dictation and Do Not Disturb
+keys go as their Linux counterparts, so the guest's desktop binds them as
+it likes. macOS sends the media keys as system-defined events, not key
+events; the event tap that already takes system shortcuts takes those
+too.
+
+Guest sound plays through the Mac's default output, so the guest's volume
+is a level under the Mac's. That is how every Linux laptop's software
+volume sits under its hardware, and it keeps the guest's own volume
+display honest. The Mac's volume is still a keypress away with the app in
+the back.
+
+Brightness and the keyboard backlight stay with macOS: the guest has no
+backlight to drive, and the Mac's display and keyboard are the ones that
+change. Revisit if a guest backlight device is added that forwards to the
+Mac's.

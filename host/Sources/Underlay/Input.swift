@@ -56,6 +56,18 @@ enum Evdev {
         0x65: 67, 0x66: 94, 0x67: 87, 0x68: 92, 0x69: 183, 0x6A: 186, 0x6B: 70, 0x6D: 68,
         0x6F: 88, 0x71: 119, 0x72: 110, 0x73: 102, 0x74: 104, 0x75: 111, 0x76: 62,
         0x77: 107, 0x78: 60, 0x79: 109, 0x7A: 59, 0x7B: 105, 0x7C: 106, 0x7D: 108, 0x7E: 103,
+        // The function row's own keys on recent Macs: Launchpad
+        // (XF86LaunchB), Mission Control (XF86LaunchA), Dictation, Spotlight
+        // (XF86Search), Do Not Disturb.
+        0x83: 204, 0xA0: 120, 0xB0: 582, 0xB1: 217, 0xB2: 591,
+    ]
+
+    /// Media keys, which macOS sends as system-defined events (NX_KEYTYPE_*),
+    /// to Linux KEY_*: volume, mute, play, next, previous, fast-forward,
+    /// rewind. Brightness and the keyboard backlight are left to macOS: the
+    /// guest has neither to drive.
+    static let mediaKeys: [Int: UInt16] = [
+        0: 115, 1: 114, 7: 113, 16: 164, 17: 163, 18: 165, 19: 208, 20: 168,
     ]
 
     /// The modifier flag each modifier key toggles, to tell press from
@@ -122,9 +134,20 @@ final class InputTranslator {
     private func pointer(_ events: [Proto.Event]) { send(Proto.pointer(scanout), events + [Evdev.report]) }
 
     func key(_ e: NSEvent, down: Bool) {
-        guard !e.isARepeat, let code = Evdev.keys[e.keyCode] else { return }
+        guard !e.isARepeat else { return }
+        guard let code = Evdev.keys[e.keyCode] else {
+            if InputTranslator.log { NSLog("input: no Linux key for macOS key 0x%02x", e.keyCode) }
+            return
+        }
+        key(code, down: down)
+    }
+
+    /// A key by its Linux code; the guest repeats held keys itself.
+    func key(_ code: UInt16, down: Bool) {
         keyboard([.init(type: Evdev.key, code: code, value: down ? 1 : 0)])
     }
+
+    static let log = ProcessInfo.processInfo.environment["UNDERLAY_INPUT_LOG"] == "1"
 
     func flagsChanged(_ e: NSEvent) {
         guard let code = Evdev.keys[e.keyCode], let flag = Evdev.modifierFlag[e.keyCode] else { return }

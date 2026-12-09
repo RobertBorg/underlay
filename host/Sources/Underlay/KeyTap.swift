@@ -1,6 +1,8 @@
 // System shortcuts for the guest. macOS acts on Cmd-Tab, Cmd-Space,
 // Mission Control's Ctrl-arrows and the like before the app sees them; an
-// event tap at the HID level sees them first. While a guest window is the
+// event tap at the HID level sees them first. Media keys (volume, mute,
+// play, next, previous) come as system-defined events and go to the guest
+// the same way; brightness stays with macOS. While a guest window is the
 // key window of the active app, the tap hands every key event to that
 // window's input and swallows it. Other events, and keys while another app
 // is in front, go on as usual. Needs the Accessibility permission; without
@@ -33,7 +35,7 @@ final class KeyTap {
     /// Installs the tap on the main run loop. False if macOS refused it.
     func start() -> Bool {
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
-            | (1 << CGEventType.flagsChanged.rawValue)
+            | (1 << CGEventType.flagsChanged.rawValue) | (1 << KeyTap.systemDefined)
         let me = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
                                           eventsOfInterest: mask, callback: { _, type, event, me in
@@ -57,6 +59,7 @@ final class KeyTap {
         case .keyDown, .keyUp, .flagsChanged:
             break
         default:
+            if type.rawValue == KeyTap.systemDefined { return media(event) }
             return Unmanaged.passUnretained(event)
         }
         guard NSApp.isActive, let view = target(), let e = NSEvent(cgEvent: event) else {
@@ -71,6 +74,26 @@ final class KeyTap {
         default:
             view.input.flagsChanged(e)
         }
+        return nil
+    }
+
+    /// NX_SYSDEFINED, which CGEventType has no case for.
+    private static let systemDefined: UInt32 = 14
+
+    /// A media key: subtype 8 (NX_SUBTYPE_AUX_CONTROL_BUTTONS), with the key
+    /// in data1's high half and its state (0xA down, 0xB up) and repeat bit
+    /// in the low half.
+    private func media(_ event: CGEvent) -> Unmanaged<CGEvent>? {
+        guard NSApp.isActive, let view = target(), let e = NSEvent(cgEvent: event), e.subtype.rawValue == 8 else {
+            return Unmanaged.passUnretained(event)
+        }
+        let key = (e.data1 & 0xFFFF_0000) >> 16
+        let state = (e.data1 & 0xFF00) >> 8
+        guard let code = Evdev.mediaKeys[key], state == 0xA || state == 0xB else {
+            if InputTranslator.log { NSLog("input: media key %d left to macOS", key) }
+            return Unmanaged.passUnretained(event)
+        }
+        if e.data1 & 1 == 0 { view.input.key(code, down: state == 0xA) }
         return nil
     }
 }
