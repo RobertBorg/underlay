@@ -83,3 +83,22 @@ to `main`.
 
 Revisit when 2.0 is released, or when its display API gains a handle
 type a macOS backend can present without a copy.
+
+## 5. The built-in panel and an external display are both targets from M1
+
+*2026-12-09*
+
+The Mac is used in clamshell mode with an external monitor as often as
+with the lid open. Starting with the 120 Hz built-in panel alone would
+leave the everyday setup for later; starting with the monitor alone
+would leave the notch and ProMotion for later.
+
+Both are in scope for the first display path: the host window follows
+whichever screen is active, the guest sees a display hot-plug when it
+changes, `frames` and `latency` are measured on each at its own refresh
+rate, and with the lid closed the guest's lid switch reads closed while
+logind is told to ignore it when docked.
+
+Revisit if hot-plug in the virtio-gpu path costs enough to hold back M1;
+then the external monitor goes first.
+
