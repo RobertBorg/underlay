@@ -35,7 +35,9 @@ struct PowerState: Equatable {
         s.acOnline = d["ExternalConnected"] as? Bool ?? true
         let charging = d["IsCharging"] as? Bool ?? false
         let full = d["FullyCharged"] as? Bool ?? false
-        s.status = full ? 4 : charging ? 1 : s.acOnline ? 3 : 2
+        // macOS keeps calling the battery fully charged for a while after
+        // it is unplugged: off the charger, it is discharging.
+        s.status = !s.acOnline ? 2 : charging ? 1 : full ? 4 : 3
         s.capacity = UInt32(clamping: int(d["CurrentCapacity"]) ?? 0)
         let mV = int(d["Voltage"]) ?? 0
         // mAh times mV is µWh; mA times mV is µW.
