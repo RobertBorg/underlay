@@ -1,0 +1,337 @@
+//! Wire formats between the app and `underlayd`.
+//!
+//! Two channels, both opened by the app before it starts `underlayd`:
+//!
+//! - **Control**, a Unix stream socket the app listens on and passes as
+//!   `--control`. Both ways; [`Frame`]s of a fixed header and a payload.
+//!   Input, display feedback and lifecycle.
+//! - **Display**, a Mach service the app checks in with `bootstrap_check_in`
+//!   and passes as `--display-service`. `underlayd` to the app only, because
+//!   IOSurfaces cross processes as Mach ports, which a socket cannot carry.
+//!   Messages are described in [`display`].
+//!
+//! Everything is little-endian. The Swift side mirrors this file; change
+//! both together and bump [`VERSION`] on any incompatible change.
+
+pub mod display;
+
+/// Bumped on every incompatible change to either channel.
+pub const VERSION: u32 = 1;
+
+/// Control frame header: payload length, kind, and two reserved bytes.
+pub const HEADER_LEN: usize = 8;
+
+/// Largest payload either side sends or accepts.
+pub const MAX_PAYLOAD: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum Kind {
+    /// Both ways, first frame on the socket: `u32 version, u32 pid`.
+    Hello = 1,
+    /// App to VMM: `u8 device, 3 bytes reserved`, then evdev events of
+    /// `u16 type, u16 code, i32 value`, each batch ending in its own
+    /// `SYN_REPORT`.
+    Input = 2,
+    /// App to VMM: a frame is on screen. `u32 scanout, u32 generation,
+    /// u32 index, u32 reserved, u64 seq, u64 host time in ns`
+    /// (`CAMetalDisplayLink` target presentation time, mach continuous).
+    Shown = 3,
+    /// App to VMM: shut the guest down. No payload.
+    Stop = 4,
+}
+
+impl Kind {
+    pub fn from_u16(v: u16) -> Option<Kind> {
+        Some(match v {
+            1 => Kind::Hello,
+            2 => Kind::Input,
+            3 => Kind::Shown,
+            4 => Kind::Stop,
+            _ => return None,
+        })
+    }
+}
+
+/// Input devices `underlayd` creates for the guest, by the `device` byte of
+/// an [`Kind::Input`] frame: 0 is the keyboard, `1 + n` the pointer of
+/// scanout `n`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Keyboard,
+    /// Absolute pointer over the whole of one scanout: `ABS_X`/`ABS_Y` in
+    /// `0..=ABS_MAX`, buttons, wheel. The guest maps it to that output.
+    Pointer(u8),
+}
+
+/// Scanouts, and so pointers, there can be.
+pub const MAX_SCANOUTS: u8 = 16;
+
+impl Device {
+    pub fn from_u8(v: u8) -> Option<Device> {
+        match v {
+            0 => Some(Device::Keyboard),
+            n if n <= MAX_SCANOUTS => Some(Device::Pointer(n - 1)),
+            _ => None,
+        }
+    }
+
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Device::Keyboard => 0,
+            Device::Pointer(n) => n + 1,
+        }
+    }
+}
+
+/// Range of the pointer's absolute axes.
+pub const ABS_MAX: i32 = 32767;
+
+/// One evdev event, as the guest's input layer takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Event {
+    pub kind: u16,
+    pub code: u16,
+    pub value: i32,
+}
+
+pub const EVENT_LEN: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Frame {
+    Hello {
+        version: u32,
+        pid: u32,
+    },
+    Input {
+        device: Device,
+        events: Vec<Event>,
+    },
+    Shown {
+        scanout: u32,
+        generation: u32,
+        index: u32,
+        seq: u64,
+        host_time_ns: u64,
+    },
+    Stop,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// More bytes are needed before a frame can be decoded.
+    Short,
+    TooLong(usize),
+    UnknownKind(u16),
+    UnknownDevice(u8),
+    BadPayload(Kind),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Short => write!(f, "incomplete frame"),
+            Error::TooLong(n) => write!(f, "payload of {n} bytes is over {MAX_PAYLOAD}"),
+            Error::UnknownKind(k) => write!(f, "unknown frame kind {k}"),
+            Error::UnknownDevice(d) => write!(f, "unknown input device {d}"),
+            Error::BadPayload(k) => write!(f, "malformed {k:?} payload"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+impl Frame {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Frame::Hello { .. } => Kind::Hello,
+            Frame::Input { .. } => Kind::Input,
+            Frame::Shown { .. } => Kind::Shown,
+            Frame::Stop => Kind::Stop,
+        }
+    }
+
+    /// Appends the encoded frame to `out`.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(&[0; HEADER_LEN]);
+        match self {
+            Frame::Hello { version, pid } => {
+                out.extend_from_slice(&version.to_le_bytes());
+                out.extend_from_slice(&pid.to_le_bytes());
+            }
+            Frame::Input { device, events } => {
+                out.extend_from_slice(&[device.to_u8(), 0, 0, 0]);
+                for e in events {
+                    out.extend_from_slice(&e.kind.to_le_bytes());
+                    out.extend_from_slice(&e.code.to_le_bytes());
+                    out.extend_from_slice(&e.value.to_le_bytes());
+                }
+            }
+            Frame::Shown {
+                scanout,
+                generation,
+                index,
+                seq,
+                host_time_ns,
+            } => {
+                for v in [*scanout, *generation, *index, 0] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                out.extend_from_slice(&seq.to_le_bytes());
+                out.extend_from_slice(&host_time_ns.to_le_bytes());
+            }
+            Frame::Stop => {}
+        }
+        let len = (out.len() - start - HEADER_LEN) as u32;
+        out[start..start + 4].copy_from_slice(&len.to_le_bytes());
+        out[start + 4..start + 6].copy_from_slice(&(self.kind() as u16).to_le_bytes());
+    }
+
+    /// Decodes one frame from the front of `buf`, returning it and the
+    /// number of bytes it took. [`Error::Short`] means read more.
+    pub fn decode(buf: &[u8]) -> Result<(Frame, usize), Error> {
+        if buf.len() < HEADER_LEN {
+            return Err(Error::Short);
+        }
+        let len = u32_at(buf, 0) as usize;
+        if len > MAX_PAYLOAD {
+            return Err(Error::TooLong(len));
+        }
+        let raw = u16::from_le_bytes([buf[4], buf[5]]);
+        let kind = Kind::from_u16(raw).ok_or(Error::UnknownKind(raw))?;
+        if buf.len() < HEADER_LEN + len {
+            return Err(Error::Short);
+        }
+        let p = &buf[HEADER_LEN..HEADER_LEN + len];
+        let bad = Error::BadPayload(kind);
+        let frame = match kind {
+            Kind::Hello => {
+                if p.len() != 8 {
+                    return Err(bad);
+                }
+                Frame::Hello {
+                    version: u32_at(p, 0),
+                    pid: u32_at(p, 4),
+                }
+            }
+            Kind::Input => {
+                if p.len() < 4 || !(p.len() - 4).is_multiple_of(EVENT_LEN) {
+                    return Err(bad);
+                }
+                let device = Device::from_u8(p[0]).ok_or(Error::UnknownDevice(p[0]))?;
+                let events = p[4..]
+                    .as_chunks::<EVENT_LEN>()
+                    .0
+                    .iter()
+                    .map(|e| Event {
+                        kind: u16::from_le_bytes([e[0], e[1]]),
+                        code: u16::from_le_bytes([e[2], e[3]]),
+                        value: i32::from_le_bytes([e[4], e[5], e[6], e[7]]),
+                    })
+                    .collect();
+                Frame::Input { device, events }
+            }
+            Kind::Shown => {
+                if p.len() != 32 {
+                    return Err(bad);
+                }
+                Frame::Shown {
+                    scanout: u32_at(p, 0),
+                    generation: u32_at(p, 4),
+                    index: u32_at(p, 8),
+                    seq: u64_at(p, 16),
+                    host_time_ns: u64_at(p, 24),
+                }
+            }
+            Kind::Stop => {
+                if !p.is_empty() {
+                    return Err(bad);
+                }
+                Frame::Stop
+            }
+        };
+        Ok((frame, HEADER_LEN + len))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(f: Frame) {
+        let mut buf = Vec::new();
+        f.encode(&mut buf);
+        buf.extend_from_slice(&[9, 9]);
+        let (g, n) = Frame::decode(&buf).unwrap();
+        assert_eq!(g, f);
+        assert_eq!(n, buf.len() - 2);
+        assert_eq!(Frame::decode(&buf[..n - 1]), Err(Error::Short));
+    }
+
+    #[test]
+    fn frames_roundtrip() {
+        roundtrip(Frame::Hello {
+            version: VERSION,
+            pid: 42,
+        });
+        roundtrip(Frame::Input {
+            device: Device::Pointer(1),
+            events: vec![
+                Event {
+                    kind: 3,
+                    code: 0,
+                    value: 16000,
+                },
+                Event {
+                    kind: 2,
+                    code: 8,
+                    value: -1,
+                },
+                Event {
+                    kind: 0,
+                    code: 0,
+                    value: 0,
+                },
+            ],
+        });
+        roundtrip(Frame::Shown {
+            scanout: 1,
+            generation: 3,
+            index: 2,
+            seq: 99,
+            host_time_ns: 1 << 40,
+        });
+        roundtrip(Frame::Stop);
+    }
+
+    #[test]
+    fn device_bytes() {
+        assert_eq!(Device::from_u8(0), Some(Device::Keyboard));
+        assert_eq!(Device::from_u8(2), Some(Device::Pointer(1)));
+        assert_eq!(Device::from_u8(MAX_SCANOUTS + 1), None);
+        assert_eq!(Device::Pointer(3).to_u8(), 4);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        let mut b = vec![0u8; 8];
+        b[4] = 77;
+        assert_eq!(Frame::decode(&b), Err(Error::UnknownKind(77)));
+        let mut b = Vec::new();
+        Frame::Stop.encode(&mut b);
+        b[0] = 1;
+        b.push(0);
+        assert_eq!(Frame::decode(&b), Err(Error::BadPayload(Kind::Stop)));
+        b[0..4].copy_from_slice(&(MAX_PAYLOAD as u32 + 1).to_le_bytes());
+        assert_eq!(Frame::decode(&b), Err(Error::TooLong(MAX_PAYLOAD + 1)));
+    }
+}

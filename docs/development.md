@@ -29,7 +29,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 |---|---|---|
 | `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | not started |
-| `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | not started |
+| `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel |
 | `crates/underlay-agent` | Guest service: notch, Wi-Fi and Bluetooth state, power, clipboard | not started |
 | `crates/underlay-probe` | Guest Wayland client the harness drives for frames and latency | not started |
 | `host/` | The Swift app: window, input capture, hardware sources, Touch ID | not started |
