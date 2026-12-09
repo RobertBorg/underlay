@@ -23,6 +23,7 @@ INPUT=1` against the virglrenderer below.
 | `0008-display-let-backends-show-the-guest-s-cursor-plane` | Services the virtio-gpu cursor queue, which was never read (a guest that set a hardware cursor eventually hung), and adds `KRUN_DISPLAY_FEATURE_CURSOR`: the cursor's image, hot spot and position go to the backend, which shows it as the host's cursor | not yet offered |
 | `0009-net-drop-frames-the-proxy-cannot-take-and-reconnect-` | A frame the backend cannot send (the proxy exited) is dropped and completed instead of leaving the guest's transmit queue stuck; a unixgram backend reconnects to a proxy restarted on the same path | not yet offered |
 | `0010-devices-make-the-shutdown-button-a-power-button` | The gpio-keys button behind the shutdown eventfd sends KEY_POWER rather than KEY_RESTART, so a guest asked to shut down powers off instead of rebooting | not yet offered |
+| `0011-net-start-without-the-network-proxy-and-connect-when` | A unixgram backend whose proxy is not listening yet opens unconnected and connects from the guest's first frame, as after the proxy went away (0009), instead of failing activation, which panicked a vCPU and hung the guest | not yet offered; small and general, worth offering with 0009 |
 
 The launcher passes `VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL |
 VIRGLRENDERER_RENDER_SERVER | VIRGLRENDERER_THREAD_SYNC |
