@@ -9,6 +9,7 @@
 
 use crate::krun::{self, krun_display_blob, krun_display_mode, krun_rect};
 use crate::mach::Sink;
+use crate::pacing::{self, Presents};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
@@ -23,7 +24,7 @@ use objc2_metal::{
 };
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,20 +55,7 @@ pub struct Displays {
 
 impl Displays {
     pub fn new(states: Vec<DisplayState>) -> anyhow::Result<Displays> {
-        let mut fds = [0; 2];
-        // SAFETY: room for the two descriptors pipe() writes.
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        for fd in fds {
-            // SAFETY: fcntl on descriptors we just made.
-            unsafe {
-                libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-        }
-        // SAFETY: pipe() gave us these to own.
-        let (wake_rx, wake_tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (wake_rx, wake_tx) = pacing::wake_pipe()?;
         Ok(Displays {
             states: Mutex::new(states),
             serial: AtomicU64::new(0),
@@ -129,9 +117,7 @@ impl Displays {
     }
 
     fn wake(&self) {
-        // SAFETY: a one-byte write to our own non-blocking pipe; a full pipe
-        // is already a wakeup.
-        unsafe { libc::write(self.wake_tx.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+        pacing::wake(&self.wake_tx);
     }
 
     fn mode(&self, id: u32) -> Option<krun_display_mode> {
@@ -177,6 +163,8 @@ struct Scanout {
 
 pub struct Display {
     displays: &'static Displays,
+    /// Set when the guest's flushes wait for the app to show their frames.
+    presents: Option<&'static Presents>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn objc2_metal::MTLCommandQueue>>,
     sink: Option<Sink>,
@@ -235,13 +223,18 @@ fn descriptor(format: MTLPixelFormat, width: u32, height: u32) -> Retained<MTLTe
 }
 
 impl Display {
-    pub fn new(displays: &'static Displays, sink: Option<Sink>) -> anyhow::Result<Display> {
+    pub fn new(
+        displays: &'static Displays,
+        presents: Option<&'static Presents>,
+        sink: Option<Sink>,
+    ) -> anyhow::Result<Display> {
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| anyhow::anyhow!("no Metal device"))?;
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| anyhow::anyhow!("no Metal command queue"))?;
         Ok(Display {
             displays,
+            presents,
             device,
             queue,
             sink,
@@ -317,6 +310,9 @@ impl Display {
                 log::error!("{e:#}");
             }
             log::info!("scanout {id}: disabled");
+            if let Some(p) = self.presents {
+                p.release(id);
+            }
         }
         Ok(())
     }
@@ -335,14 +331,15 @@ impl Display {
         }
     }
 
-    fn publish(&mut self, id: u32, index: usize, flush_ns: u64) {
-        let Ok(s) = self.scanout(id) else { return };
+    /// Sends the frame to the app; its sequence number if it got there.
+    fn publish(&mut self, id: u32, index: usize, flush_ns: u64) -> Option<u64> {
+        let Ok(s) = self.scanout(id) else { return None };
         s.last = Some(index);
         s.seq += 1;
         let (generation, seq, dropped) = (s.generation, s.seq, s.dropped as u32);
         if let Some(sink) = &self.sink {
             match sink.frame(id, generation, index as u32, dropped, seq, flush_ns) {
-                Ok(true) => {}
+                Ok(true) => return Some(seq),
                 Ok(false) => log::debug!("scanout {id}: app busy, frame {seq} not queued"),
                 Err(e) => {
                     // The app is gone; the control socket will stop the guest.
@@ -351,6 +348,7 @@ impl Display {
                 }
             }
         }
+        None
     }
 
     fn alloc_frame(&mut self, id: u32) -> Result<(*mut u8, usize), i32> {
@@ -424,7 +422,8 @@ impl Display {
         Ok(texture)
     }
 
-    fn present_blob(&mut self, id: u32, b: &krun_display_blob) -> Result<(), i32> {
+    /// True when the frame's flush should wait for the app to show it.
+    fn present_blob(&mut self, id: u32, b: &krun_display_blob) -> Result<bool, i32> {
         let flush_ns = now_ns();
         let source = self.blob_texture(b)?;
         let s = self.scanout(id)?;
@@ -436,7 +435,7 @@ impl Display {
             if s.dropped.is_power_of_two() {
                 log::warn!("scanout {id}: no free surface; {} frames dropped", s.dropped);
             }
-            return Ok(());
+            return Ok(false);
         };
         let target = s.ring[index].texture.clone();
         let cb = self.queue.commandBuffer().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
@@ -447,8 +446,13 @@ impl Display {
         cb.commit();
         // The guest may draw into its buffer again as soon as we return.
         cb.waitUntilCompleted();
-        self.publish(id, index, flush_ns);
-        Ok(())
+        match (self.publish(id, index, flush_ns), self.presents) {
+            (Some(seq), Some(p)) => {
+                p.pending(id, seq);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// The backend description to give `krun_set_display_backend`. `self`
@@ -457,7 +461,12 @@ impl Display {
         krun::krun_display_backend {
             features: krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER
                 | krun::DISPLAY_FEATURE_BLOB_SCANOUT
-                | krun::DISPLAY_FEATURE_HOTPLUG,
+                | krun::DISPLAY_FEATURE_HOTPLUG
+                | if self.presents.is_some() {
+                    krun::DISPLAY_FEATURE_PRESENT_FENCE
+                } else {
+                    0
+                },
             create_userdata: self as *mut Display as *const c_void,
             create: Some(create),
             vtable: krun::krun_display_vtable {
@@ -470,6 +479,8 @@ impl Display {
                 release_blob: Some(release_blob),
                 get_change_fd: Some(get_change_fd),
                 query_display: Some(query_display),
+                get_present_fd: Some(get_present_fd),
+                take_presented: Some(take_presented),
             },
         }
     }
@@ -535,7 +546,11 @@ unsafe extern "C" fn present_blob(
 ) -> i32 {
     // SAFETY: libkrun passes a valid blob description.
     let blob = unsafe { &*blob };
-    objc2::rc::autoreleasepool(|_| status(unsafe { display(instance) }.present_blob(id, blob)))
+    objc2::rc::autoreleasepool(|_| match unsafe { display(instance) }.present_blob(id, blob) {
+        Ok(true) => krun::DISPLAY_PRESENT_PENDING,
+        Ok(false) => 0,
+        Err(e) => e,
+    })
 }
 
 unsafe extern "C" fn release_blob(instance: *mut c_void, resource_id: u32) -> i32 {
@@ -556,4 +571,18 @@ unsafe extern "C" fn query_display(instance: *mut c_void, id: u32, mode: *mut kr
         }
         None => krun::DISPLAY_ERR_INVALID_SCANOUT_ID,
     }
+}
+
+unsafe extern "C" fn get_present_fd(instance: *mut c_void) -> c_int {
+    match unsafe { display(instance) }.presents {
+        Some(p) => p.fd(),
+        None => krun::DISPLAY_ERR_METHOD_UNSUPPORTED,
+    }
+}
+
+unsafe extern "C" fn take_presented(instance: *mut c_void, scanouts: *mut u32) -> i32 {
+    let shown = unsafe { display(instance) }.presents.map_or(0, |p| p.take());
+    // SAFETY: libkrun passes a valid out pointer.
+    unsafe { *scanouts = shown };
+    0
 }

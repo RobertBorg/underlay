@@ -18,7 +18,7 @@ final class DisplayChannel {
     private var shown: [UInt32: IOSurface] = [:]
     /// Where each scanout is shown, set from the main thread before frames come.
     private let layersLock = NSLock()
-    private var layers: [UInt32: CALayer] = [:]
+    private var layers: [UInt32: (layer: CALayer, pacer: Pacer?)] = [:]
     /// Called on the channel's queue for every frame shown.
     var onFrame: ((_ scanout: UInt32, _ generation: UInt32, _ index: UInt32, _ seq: UInt64) -> Void)?
     let trace = FrameTrace()
@@ -33,13 +33,13 @@ final class DisplayChannel {
         }
     }
 
-    func setLayer(_ layer: CALayer?, for scanout: UInt32) {
+    func setLayer(_ layer: CALayer?, pacer: Pacer? = nil, for scanout: UInt32) {
         layersLock.lock()
-        layers[scanout] = layer
+        layers[scanout] = layer.map { ($0, pacer) }
         layersLock.unlock()
     }
 
-    private func layer(_ scanout: UInt32) -> CALayer? {
+    private func layer(_ scanout: UInt32) -> (layer: CALayer, pacer: Pacer?)? {
         layersLock.lock()
         defer { layersLock.unlock() }
         return layers[scanout]
@@ -114,13 +114,15 @@ final class DisplayChannel {
             let seq = buf.loadUnaligned(fromByteOffset: 40, as: UInt64.self)
             let flush = buf.loadUnaligned(fromByteOffset: 48, as: UInt64.self)
             guard let s = scanouts[scanout], s.generation == generation, Int(index) < s.surfaces.count,
-                  let layer = layer(scanout) else { return }
+                  let (layer, pacer) = layer(scanout) else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.contents = s.surfaces[Int(index)]
             CATransaction.commit()
+            let applied = uptimeNs()
+            pacer?.applied(generation: generation, index: index, seq: seq, at: applied)
             if trace.isOn {
-                trace.frame(scanout: scanout, seq: seq, dropped: dropped, flushNs: flush, recvNs: received, appliedNs: uptimeNs())
+                trace.frame(scanout: scanout, seq: seq, dropped: dropped, flushNs: flush, recvNs: received, appliedNs: applied)
             }
             shown[scanout] = s.surfaces[Int(index)]
             onFrame?(scanout, generation, index, seq)
@@ -128,7 +130,7 @@ final class DisplayChannel {
             let scanout = u32(buf, 24)
             scanouts[scanout] = nil
             shown[scanout] = nil
-            if let layer = layer(scanout) {
+            if let (layer, _) = layer(scanout) {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 layer.contents = nil

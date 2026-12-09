@@ -33,9 +33,11 @@ pub enum Kind {
     /// `u16 type, u16 code, i32 value`, each batch ending in its own
     /// `SYN_REPORT`.
     Input = 2,
-    /// App to VMM: a frame is on screen. `u32 scanout, u32 generation,
-    /// u32 index, u32 reserved, u64 seq, u64 host time in ns`
-    /// (`CAMetalDisplayLink` target presentation time, mach continuous).
+    /// App to VMM: a vsync has passed since frame `seq` reached its layer,
+    /// so it is on screen. `u32 scanout, u32 generation, u32 index,
+    /// u32 reserved, u64 seq, u64 host time in ns` (the vsync, as the
+    /// display link's timestamp, on `CLOCK_UPTIME_RAW`). Sent once per
+    /// frame shown, newest only.
     Shown = 3,
     /// App to VMM: shut the guest down. No payload.
     Stop = 4,

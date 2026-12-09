@@ -10,12 +10,19 @@ mod display;
 mod input;
 mod krun;
 mod mach;
+mod pacing;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Pace {
+    Host,
+    Guest,
+}
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -61,6 +68,11 @@ struct Args {
     /// libkrun log level, 0 (off) to 5 (trace).
     #[arg(long, default_value_t = 2)]
     krun_log: u32,
+    /// What paces the guest's frames: the Mac's display, through the app
+    /// (needs a guest booted with virtio_gpu.host_vblank=1), or the guest's
+    /// own vblank timer.
+    #[arg(long, value_enum, default_value_t = Pace::Host)]
+    pace: Pace,
 }
 
 #[derive(Clone, Copy)]
@@ -157,7 +169,12 @@ fn main() -> Result<()> {
         })
         .collect();
     let displays: &'static display::Displays = Box::leak(Box::new(display::Displays::new(states)?));
-    let display: &'static mut display::Display = Box::leak(Box::new(display::Display::new(displays, sink)?));
+    // Without an app there is nobody to say when a frame is shown.
+    let presents = match (&args.pace, &args.control) {
+        (Pace::Host, Some(_)) => Some(pacing::Presents::new()?),
+        _ => None,
+    };
+    let display: &'static mut display::Display = Box::leak(Box::new(display::Display::new(displays, presents, sink)?));
     let backend = display.backend();
     unsafe {
         k(
@@ -235,7 +252,7 @@ fn main() -> Result<()> {
         krun::krun_get_shutdown_eventfd(ctx)
     })?;
     if let Some(control) = control {
-        control.serve(inputs, displays, shutdown);
+        control.serve(inputs, displays, presents, shutdown);
     }
 
     log::info!("starting the guest: {} vCPUs, {} MiB", args.cpus, args.memory);

@@ -2,6 +2,7 @@
 
 use crate::display::Displays;
 use crate::input::Inputs;
+use crate::pacing::Presents;
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
 use std::os::fd::RawFd;
@@ -30,11 +31,17 @@ impl Control {
     /// Serves the socket on a thread of its own until the app goes away.
     /// Input goes to `inputs`; a stop request, or the app closing the
     /// socket, writes to `shutdown` so the guest powers off.
-    pub fn serve(mut self, inputs: &'static Inputs, displays: &'static Displays, shutdown: RawFd) {
+    pub fn serve(
+        mut self,
+        inputs: &'static Inputs,
+        displays: &'static Displays,
+        presents: Option<&'static Presents>,
+        shutdown: RawFd,
+    ) {
         std::thread::Builder::new()
             .name("control".into())
             .spawn(move || {
-                match self.run(inputs, displays) {
+                match self.run(inputs, displays, presents) {
                     Ok(()) => log::info!("control: app asked to stop"),
                     Err(e) => log::warn!("control: {e:#}; stopping the guest"),
                 }
@@ -45,7 +52,12 @@ impl Control {
             .expect("spawning the control thread");
     }
 
-    fn run(&mut self, inputs: &'static Inputs, displays: &'static Displays) -> Result<()> {
+    fn run(
+        &mut self,
+        inputs: &'static Inputs,
+        displays: &'static Displays,
+        presents: Option<&'static Presents>,
+    ) -> Result<()> {
         let mut buf = Vec::with_capacity(64 * 1024);
         let mut chunk = [0u8; 16 * 1024];
         let mut hello = false;
@@ -83,6 +95,9 @@ impl Control {
                         ..
                     } => {
                         log::trace!("scanout {scanout}: frame {seq} shown at {host_time_ns}");
+                        if let Some(p) = presents {
+                            p.shown(scanout, seq);
+                        }
                     }
                     Frame::Displays(states) => displays.update(&states),
                     Frame::Stop => return Ok(()),

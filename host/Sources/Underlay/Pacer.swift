@@ -1,0 +1,78 @@
+// Tells underlayd, at each vsync of a screen, the newest frame that reached
+// its layer before that vsync. underlayd releases the guest's flush for it,
+// so the guest draws its next frame just after the Mac's vsync. The display
+// link runs only while frames come.
+import AppKit
+import QuartzCore
+
+final class Pacer: NSObject {
+    private struct Applied { var generation: UInt32; var index: UInt32; var seq: UInt64; var at: UInt64 }
+
+    let scanout: UInt32
+    private let send: (Data) -> Void
+    private let lock = NSLock()
+    /// The two newest frames, newest last.
+    private var applied: [Applied] = []
+    private var reported: UInt64 = 0
+    private var running = false
+    private var idleTicks = 0
+    private var link: CADisplayLink?
+
+    init(scanout: UInt32, view: NSView, send: @escaping (Data) -> Void) {
+        self.scanout = scanout
+        self.send = send
+        super.init()
+        let link = view.displayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+        link.isPaused = true
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    /// Main thread. The display link holds its target; this lets go.
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    /// Any thread: a frame was given to the layer at `at` (CLOCK_UPTIME_RAW ns).
+    func applied(generation: UInt32, index: UInt32, seq: UInt64, at: UInt64) {
+        lock.lock()
+        applied.append(Applied(generation: generation, index: index, seq: seq, at: at))
+        if applied.count > 2 { applied.removeFirst() }
+        let start = !running
+        running = true
+        lock.unlock()
+        if start {
+            DispatchQueue.main.async { [weak self] in
+                self?.idleTicks = 0
+                self?.link?.isPaused = false
+            }
+        }
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let vsync = UInt64(link.timestamp * 1e9)
+        lock.lock()
+        // A frame committed after this vsync shows at the next one.
+        let shown = applied.last { $0.at <= vsync }
+        var report: Applied?
+        if let shown, shown.seq > reported {
+            reported = shown.seq
+            report = shown
+        }
+        if report == nil && applied.last.map({ $0.seq <= reported }) ?? true {
+            idleTicks += 1
+            if idleTicks > 4 {
+                running = false
+                link.isPaused = true
+            }
+        } else {
+            idleTicks = 0
+        }
+        lock.unlock()
+        if let r = report {
+            send(Proto.shown(scanout: scanout, generation: r.generation, index: r.index, seq: r.seq, hostTime: vsync))
+        }
+    }
+}

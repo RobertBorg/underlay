@@ -19,8 +19,11 @@ pub const COMPAT_NET_FEATURES: u32 =
 pub const DISPLAY_FEATURE_BASIC_FRAMEBUFFER: u64 = 1;
 pub const DISPLAY_FEATURE_BLOB_SCANOUT: u64 = 2;
 pub const DISPLAY_FEATURE_HOTPLUG: u64 = 4;
+pub const DISPLAY_FEATURE_PRESENT_FENCE: u64 = 8;
+pub const DISPLAY_PRESENT_PENDING: i32 = 1;
 
 pub const DISPLAY_ERR_INTERNAL: i32 = -1;
+pub const DISPLAY_ERR_METHOD_UNSUPPORTED: i32 = -2;
 pub const DISPLAY_ERR_INVALID_SCANOUT_ID: i32 = -3;
 pub const DISPLAY_ERR_INVALID_PARAM: i32 = -4;
 pub const DISPLAY_ERR_OUT_OF_BUFFERS: i32 = -5;
@@ -81,6 +84,8 @@ pub struct krun_display_vtable {
     pub release_blob: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
     pub get_change_fd: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     pub query_display: Option<unsafe extern "C" fn(*mut c_void, u32, *mut krun_display_mode) -> i32>,
+    pub get_present_fd: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub take_presented: Option<unsafe extern "C" fn(*mut c_void, *mut u32) -> i32>,
 }
 
 #[repr(C)]

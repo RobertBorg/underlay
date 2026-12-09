@@ -35,6 +35,7 @@ struct Options {
 final class App: NSObject, NSApplicationDelegate {
     let options: Options
     var windows: [Int: ScreenWindow] = [:]
+    var pacers: [Int: Pacer] = [:]
     var modes: [Int: ScreenMode] = [:]
     var vm: Process?
     var control: Control!
@@ -170,13 +171,16 @@ final class App: NSObject, NSApplicationDelegate {
             self?.control.send(Proto.input(device, events))
         }
         let win = ScreenWindow(screen: screen, input: input, covering: !options.windowed)
-        display.setLayer(win.view.layer!, for: UInt32(slot))
+        let pacer = Pacer(scanout: UInt32(slot), view: win.view) { [weak self] in self?.control.send($0) }
+        pacers[slot] = pacer
+        display.setLayer(win.view.layer!, pacer: pacer, for: UInt32(slot))
         windows[slot] = win
         win.makeKeyAndOrderFront(nil)
     }
 
     func close(_ slot: Int) {
         display.setLayer(nil, for: UInt32(slot))
+        pacers.removeValue(forKey: slot)?.stop()
         windows[slot]?.close()
         windows[slot] = nil
     }
