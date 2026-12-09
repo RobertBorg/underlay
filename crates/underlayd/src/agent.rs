@@ -7,14 +7,17 @@ use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use underlay_proto::Error;
+use underlay_proto::{Error, Notch};
 use underlay_proto::agent::{self, Msg};
 
 pub struct Agent {
     pub path: PathBuf,
     stream: Mutex<Option<UnixStream>>,
+    /// The latest notch of each scanout, for an agent that connects later.
+    notches: Mutex<BTreeMap<u32, Notch>>,
 }
 
 impl Agent {
@@ -28,6 +31,7 @@ impl Agent {
         let agent: &'static Agent = Box::leak(Box::new(Agent {
             path,
             stream: Mutex::new(None),
+            notches: Mutex::new(BTreeMap::new()),
         }));
         std::thread::Builder::new()
             .name("agent".into())
@@ -75,6 +79,10 @@ impl Agent {
         log::info!("agent: connected");
         *self.stream.lock().unwrap() = Some(s.try_clone()?);
         self.set_time();
+        let notches: Vec<Notch> = self.notches.lock().unwrap().values().copied().collect();
+        for n in notches {
+            self.send(Msg::Notch(n));
+        }
         // Nothing comes from the agent after hello; reading only notices
         // that it went away.
         let gone = read_msg(&mut s, &mut buf);
@@ -104,6 +112,14 @@ impl Agent {
     /// Asks the guest to power off; false if no agent is connected.
     pub fn power_off(&self) -> bool {
         self.send(Msg::PowerOff)
+    }
+
+    /// Tells the guest where a scanout's notch is, now and on reconnecting.
+    pub fn notch(&self, n: Notch) {
+        self.notches.lock().unwrap().insert(n.scanout, n);
+        if self.send(Msg::Notch(n)) {
+            log::info!("agent: scanout {} notch {}x{} at {},{}", n.scanout, n.width, n.height, n.x, n.y);
+        }
     }
 
     /// Sets the guest's clock to the Mac's.

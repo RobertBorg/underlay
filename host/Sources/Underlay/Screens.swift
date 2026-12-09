@@ -35,6 +35,23 @@ enum Screens {
                           widthMM: Int(mm.width.rounded()), heightMM: Int(mm.height.rounded()))
     }
 
+    /// The camera housing at the top of a MacBook's panel, in the scanout's
+    /// pixels, origin top left: the gap between the two unobscured top
+    /// corners, as deep as the safe area's top inset. Nil for a screen
+    /// without one.
+    static func notch(_ screen: NSScreen) -> (x: Int, width: Int, height: Int)? {
+        let top = screen.safeAreaInsets.top
+        guard top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else {
+            return nil
+        }
+        // The left area starts at the screen's left edge, so its width is
+        // where the notch starts, whatever coordinates the areas are in.
+        let scale = screen.backingScaleFactor
+        let width = screen.frame.width - left.width - right.width
+        guard width > 0 else { return nil }
+        return (Int((left.width * scale).rounded()), Int((width * scale).rounded()), Int((top * scale).rounded()))
+    }
+
     /// The screen on each scanout now, if any.
     static func current() -> [Int: NSScreen] {
         var out: [Int: NSScreen] = [:]

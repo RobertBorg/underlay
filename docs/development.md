@@ -37,7 +37,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 
 | Path | Contents | State |
 |---|---|---|
-| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, later the notch, Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock |
+| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, the notch on the system bus (`org.underlay.Host`), later Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock, notch |
 | `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames`, `boot`, `gpu` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointers, touchpad, the guest's cursor |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel, agent channel |
@@ -147,6 +147,22 @@ Quitting asks the guest's agent to power off, or, in a guest without the
 agent, presses its power button, and waits up to 15 seconds for it before
 stopping the VM. The agent powers off whatever holds the power key or a
 shutdown inhibitor.
+
+The window covers the whole panel, the rows beside the MacBook's notch
+included, so the guest has every pixel and nothing is letterboxed; the
+part the notch hides is published for the desktop to keep clear. The
+agent serves it on the system bus:
+
+```sh
+busctl get-property org.underlay.Host /org/underlay/Host org.underlay.Host1 Notches
+# a(uuuuu) 1 0 1327 0 370 64    scanout, x, y, width, height in pixels
+```
+
+Scanout n is the output the guest calls `Virtual-(n+1)`; the property
+emits `PropertiesChanged` when a screen changes, and a screen without a
+notch is left out. A bar can split around it, or a compositor reserve
+it, for example Hyprland's `monitor = Virtual-1, addreserved, 64, 0, 0, 0`
+to keep windows below it.
 
 The guest has no sleep of its own: when the Mac sleeps the guest simply
 stops, and the app sets its clock on wake. Suspending from inside the

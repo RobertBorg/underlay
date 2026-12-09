@@ -20,7 +20,7 @@ pub mod agent;
 pub mod display;
 
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -59,6 +59,10 @@ pub enum Kind {
     /// App to VMM: the Mac woke from sleep, so the guest's clock is behind.
     /// No payload.
     Wake = 6,
+    /// App to VMM: the notch of the screen showing one scanout, a
+    /// [`Notch`]; sent with every display change. A zero height means the
+    /// screen has none.
+    Notch = 7,
 }
 
 impl Kind {
@@ -70,6 +74,7 @@ impl Kind {
             4 => Kind::Stop,
             5 => Kind::Displays,
             6 => Kind::Wake,
+            7 => Kind::Notch,
             _ => return None,
         })
     }
@@ -152,6 +157,41 @@ pub struct DisplayState {
 
 pub const DISPLAY_STATE_LEN: usize = 24;
 
+/// The part of a scanout the Mac's screen cannot show, the camera housing at
+/// the top of a MacBook's panel: a rectangle in the scanout's pixels, origin
+/// top left. The guest's windows can be there, but nothing in that rectangle
+/// is seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Notch {
+    pub scanout: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub const NOTCH_LEN: usize = 20;
+
+impl Notch {
+    pub fn to_bytes(self) -> [u8; NOTCH_LEN] {
+        let mut b = [0; NOTCH_LEN];
+        for (i, v) in [self.scanout, self.x, self.y, self.width, self.height].into_iter().enumerate() {
+            b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Notch> {
+        (b.len() == NOTCH_LEN).then(|| Notch {
+            scanout: u32_at(b, 0),
+            x: u32_at(b, 4),
+            y: u32_at(b, 8),
+            width: u32_at(b, 12),
+            height: u32_at(b, 16),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
     Hello {
@@ -173,6 +213,7 @@ pub enum Frame {
     Stop,
     Displays(Vec<DisplayState>),
     Wake,
+    Notch(Notch),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -219,6 +260,7 @@ impl Frame {
             Frame::Stop => Kind::Stop,
             Frame::Displays(_) => Kind::Displays,
             Frame::Wake => Kind::Wake,
+            Frame::Notch(_) => Kind::Notch,
         }
     }
 
@@ -254,6 +296,7 @@ impl Frame {
                 out.extend_from_slice(&host_time_ns.to_le_bytes());
             }
             Frame::Stop | Frame::Wake => {}
+            Frame::Notch(n) => out.extend_from_slice(&n.to_bytes()),
             Frame::Displays(states) => {
                 for d in states {
                     for v in [d.scanout, d.enabled as u32, d.width, d.height, d.refresh_hz] {
@@ -358,6 +401,7 @@ impl Frame {
                 }
                 Frame::Wake
             }
+            Kind::Notch => Frame::Notch(Notch::from_bytes(p).ok_or(bad)?),
         };
         Ok((frame, HEADER_LEN + len))
     }
@@ -375,6 +419,21 @@ mod tests {
         assert_eq!(g, f);
         assert_eq!(n, buf.len() - 2);
         assert_eq!(Frame::decode(&buf[..n - 1]), Err(Error::Short));
+    }
+
+    #[test]
+    fn a_notch_round_trips() {
+        roundtrip(Frame::Notch(Notch {
+            scanout: 1,
+            x: 1312,
+            y: 0,
+            width: 400,
+            height: 74,
+        }));
+        let mut buf = Vec::new();
+        Frame::Notch(Notch::default()).encode(&mut buf);
+        buf[0] = 16;
+        assert_eq!(Frame::decode(&buf[..HEADER_LEN + 16]), Err(Error::BadPayload(Kind::Notch)));
     }
 
     #[test]

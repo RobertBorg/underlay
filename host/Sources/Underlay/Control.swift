@@ -37,7 +37,8 @@ final class Control {
     deinit { unlink(path) }
 
     /// Accepts underlayd and reads until it goes away, on a thread of its own.
-    func serve(onClose: @escaping () -> Void) {
+    /// `onOpen` runs on the main queue once underlayd is connected.
+    func serve(onOpen: @escaping () -> Void = {}, onClose: @escaping () -> Void) {
         Thread.detachNewThread { [self] in
             let c = accept(listenFD, nil, nil)
             close(listenFD)
@@ -49,6 +50,7 @@ final class Control {
             fd = c
             lock.unlock()
             send(Proto.hello())
+            DispatchQueue.main.async(execute: onOpen)
             var buf = [UInt8](repeating: 0, count: 4096)
             while read(c, &buf, buf.count) > 0 {}
             lock.lock()

@@ -3,17 +3,22 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::process::Command;
+use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 use underlay_proto::Error;
 use underlay_proto::agent::{self, Msg};
 
 pub fn main() {
+    let (bus, rx) = channel();
+    if let Err(e) = std::thread::Builder::new().name("bus".into()).spawn(move || crate::bus::serve(rx)) {
+        eprintln!("starting the bus thread: {e}");
+    }
     let mut wait = Duration::from_secs(1);
     loop {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn) {
+                match serve(conn, &bus) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -55,7 +60,7 @@ fn connect() -> Result<File> {
     Ok(File::from(fd))
 }
 
-fn serve(mut conn: File) -> Result<()> {
+fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>) -> Result<()> {
     let mut out = Vec::new();
     Msg::Hello {
         version: agent::VERSION,
@@ -74,6 +79,9 @@ fn serve(mut conn: File) -> Result<()> {
         match m {
             Msg::PowerOff => power_off(),
             Msg::SetTime { unix_ns } => set_time(unix_ns),
+            Msg::Notch(n) => {
+                let _ = bus.send(n);
+            }
             Msg::Hello { .. } => bail!("a second hello from the host"),
         }
     }

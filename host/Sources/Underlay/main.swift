@@ -170,7 +170,7 @@ final class App: NSObject, NSApplicationDelegate {
             fail("\(error.localizedDescription)")
         }
         // underlayd's exit, not the socket closing, ends or restarts a boot.
-        control.serve {}
+        control.serve(onOpen: { [weak self] in self?.sendNotches() }) {}
 
         let screens = Screens.current()
         var args: [String] = []
@@ -224,6 +224,18 @@ final class App: NSObject, NSApplicationDelegate {
         vm = p
     }
 
+    /// Tells the guest, through its agent, which part of each scanout the
+    /// notch hides. A window (development) shows no notch.
+    func sendNotches() {
+        let screens = Screens.current()
+        for slot in 0..<Screens.count {
+            let n = options.windowed ? nil : screens[slot].flatMap(Screens.notch)
+            control.send(Proto.notch(scanout: UInt32(slot), x: UInt32(n?.x ?? 0), y: 0,
+                                     width: UInt32(n?.width ?? 0), height: UInt32(n?.height ?? 0)))
+            if let n { NSLog("Underlay: scanout %d notch %dx%d at %d", slot, n.width, n.height, n.x) }
+        }
+    }
+
     /// Gives every present screen a window and tells the guest which
     /// scanouts have a display, at what mode.
     func syncScreens(initial: Bool = false) {
@@ -253,7 +265,10 @@ final class App: NSObject, NSApplicationDelegate {
                 NSLog("Underlay: scanout %d disconnected", slot)
             }
         }
-        if !changes.isEmpty { control.send(Proto.displays(changes)) }
+        if !changes.isEmpty {
+            control.send(Proto.displays(changes))
+            sendNotches()
+        }
         windows.values.first { $0.screen == NSScreen.main }?.makeKey()
         if NSApp.isActive { takePointer() }
     }
