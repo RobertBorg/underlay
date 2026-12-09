@@ -10,7 +10,14 @@ let package = Package(
         .executableTarget(
             name: "Underlay",
             dependencies: ["CMach"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            // Info.plist in the binary, for running it outside the bundle:
+            // macOS stops a process that uses the microphone without a
+            // usage string.
+            linkerSettings: [.unsafeFlags([
+                "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                "-Xlinker", "__info_plist", "-Xlinker", Context.packageDirectory + "/Info.plist",
+            ])]
         ),
     ]
 )

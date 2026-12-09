@@ -152,7 +152,9 @@ Sound: the guest has a virtio-snd card (one playback and one capture
 stream) that plays through the Mac's default output, so the Mac's volume
 and output device apply. Like any Arch install the image has no sound
 server; `pipewire`, `wireplumber` and `pipewire-pulse` find the card as
-a stereo sink. Capture records nothing yet.
+a stereo sink and source. The microphone is the Mac's default input, in
+use only while something in the guest records; macOS asks once for
+access, and records silence if it is denied.
 
 ## The harness
 

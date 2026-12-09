@@ -37,6 +37,7 @@ cat > "$c/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Linux apps that record sound get the microphone while they record.</string>
 </dict>
 </plist>
 EOF

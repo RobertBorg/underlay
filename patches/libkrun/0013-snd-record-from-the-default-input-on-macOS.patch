@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 16:02:17 +0100
+Subject: [PATCH] snd: record from the default input on macOS
+
+An input stream gets an audio queue on the default input, made when the
+guest starts the stream and disposed of when it stops, so the Mac's
+microphone is in use only while the guest records and probing the device
+does not touch it. The queue converts to the guest's format and rate,
+and its callback fills the stream's buffers in order, giving each back
+to the guest once full. Where the microphone is denied, Core Audio
+records silence, so the guest's reads still complete.
+---
+ .../virtio/snd/audio_backends/coreaudio.rs    | 233 ++++++++++++++++--
+ 1 file changed, 208 insertions(+), 25 deletions(-)
+
+diff --git a/src/devices/src/virtio/snd/audio_backends/coreaudio.rs b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+index f55c1e3..1f142a6 100644
+--- a/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
++++ b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+@@ -1,6 +1,8 @@
+ // Core Audio backend: each output stream is a default output unit whose
+ // render callback takes PCM from the stream's buffers, as the guest queued
+-// them, converting format and rate as the unit's input format says.
++// them, converting format and rate as the unit's input format says. Each
++// input stream is an audio queue on the default input, made only while the
++// guest records, whose callback fills the stream's buffers.
+ // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
+ 
+ use std::{
+@@ -10,7 +12,7 @@ use std::{
+     sync::{Arc, Mutex, RwLock},
+ };
+ 
+-use log::{debug, error, warn};
++use log::{debug, error};
+ 
+ use super::AudioBackend;
+ use crate::virtio::snd::{
+@@ -73,8 +75,49 @@ struct AURenderCallbackStruct {
+     input_proc_ref_con: *mut c_void,
+ }
+ 
++type AudioQueueRef = *mut c_void;
++
++#[repr(C)]
++struct AudioQueueBuffer {
++    audio_data_bytes_capacity: u32,
++    audio_data: *mut c_void,
++    audio_data_byte_size: u32,
++    user_data: *mut c_void,
++    packet_description_capacity: u32,
++    packet_descriptions: *mut c_void,
++    packet_description_count: u32,
++}
++
++type InputCallback = unsafe extern "C" fn(
++    user_data: *mut c_void,
++    queue: AudioQueueRef,
++    buffer: *mut AudioQueueBuffer,
++    start_time: *const c_void,
++    number_packet_descriptions: u32,
++    packet_descs: *const c_void,
++);
++
+ #[link(name = "AudioToolbox", kind = "framework")]
+ extern "C" {
++    fn AudioQueueNewInput(
++        format: *const AudioStreamBasicDescription,
++        callback: InputCallback,
++        user_data: *mut c_void,
++        run_loop: *const c_void,
++        run_loop_mode: *const c_void,
++        flags: u32,
++        out: *mut AudioQueueRef,
++    ) -> OSStatus;
++    fn AudioQueueAllocateBuffer(queue: AudioQueueRef, size: u32, out: *mut *mut AudioQueueBuffer) -> OSStatus;
++    fn AudioQueueEnqueueBuffer(
++        queue: AudioQueueRef,
++        buffer: *mut AudioQueueBuffer,
++        number_packet_descs: u32,
++        packet_descs: *const c_void,
++    ) -> OSStatus;
++    fn AudioQueueStart(queue: AudioQueueRef, start_time: *const c_void) -> OSStatus;
++    fn AudioQueueStop(queue: AudioQueueRef, immediate: u8) -> OSStatus;
++    fn AudioQueueDispose(queue: AudioQueueRef, immediate: u8) -> OSStatus;
+     fn AudioComponentFindNext(component: AudioComponent, desc: *const AudioComponentDescription) -> AudioComponent;
+     fn AudioComponentInstanceNew(component: AudioComponent, out: *mut AudioUnit) -> OSStatus;
+     fn AudioComponentInstanceDispose(unit: AudioUnit) -> OSStatus;
+@@ -112,27 +155,43 @@ struct RenderContext {
+     stream_id: usize,
+ }
+ 
+-/// One stream's output unit, with the context its callback was given.
+-struct Unit {
+-    unit: AudioUnit,
+-    context: *mut RenderContext,
++/// One stream's output unit or input queue, with the context its callback
++/// was given.
++enum Unit {
++    Output {
++        unit: AudioUnit,
++        context: *mut RenderContext,
++    },
++    Input {
++        queue: AudioQueueRef,
++        context: *mut RenderContext,
++    },
+ }
+ 
+-// SAFETY: an AudioUnit may be started, stopped and disposed of from any
+-// thread; the context is only read by the unit's callback and freed after
+-// the unit is disposed of.
++// SAFETY: units and queues may be started, stopped and disposed of from any
++// thread; the context is only read by the callback and freed after the unit
++// or queue is disposed of.
+ unsafe impl Send for Unit {}
+ 
+ impl Drop for Unit {
+     fn drop(&mut self) {
+-        // SAFETY: the unit was made by AudioComponentInstanceNew and is
+-        // disposed of once; after that its callback no longer runs, so the
++        // SAFETY: the unit or queue was made by Core Audio and is disposed of
++        // once, synchronously; after that its callback no longer runs, so the
+         // context can be freed.
+         unsafe {
+-            AudioOutputUnitStop(self.unit);
+-            AudioUnitUninitialize(self.unit);
+-            AudioComponentInstanceDispose(self.unit);
+-            drop(Box::from_raw(self.context));
++            match *self {
++                Unit::Output { unit, context } => {
++                    AudioOutputUnitStop(unit);
++                    AudioUnitUninitialize(unit);
++                    AudioComponentInstanceDispose(unit);
++                    drop(Box::from_raw(context));
++                }
++                Unit::Input { queue, context } => {
++                    AudioQueueStop(queue, 1);
++                    AudioQueueDispose(queue, 1);
++                    drop(Box::from_raw(context));
++                }
++            }
+         }
+     }
+ }
+@@ -173,7 +232,7 @@ impl CoreAudioBackend {
+             (stream_format(st)?, st.direction)
+         };
+         if direction == Direction::Input {
+-            warn!("stream {stream_id}: capture is not supported on macOS yet");
++            // Made in `start`: an input queue is the Mac's microphone in use.
+             return Ok(None);
+         }
+         let desc = AudioComponentDescription {
+@@ -197,14 +256,14 @@ impl CoreAudioBackend {
+                 error!("stream {stream_id}: no default output unit");
+                 return Err(Error::UnexpectedAudioBackendConfiguration);
+             }
+-            let unit = Unit { unit, context };
++            let made = Unit::Output { unit, context };
+             let callback = AURenderCallbackStruct {
+                 input_proc: render,
+                 input_proc_ref_con: context.cast(),
+             };
+             let status = [
+                 AudioUnitSetProperty(
+-                    unit.unit,
++                    unit,
+                     K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                     K_AUDIO_UNIT_SCOPE_INPUT,
+                     0,
+@@ -212,14 +271,14 @@ impl CoreAudioBackend {
+                     size_of::<AudioStreamBasicDescription>() as u32,
+                 ),
+                 AudioUnitSetProperty(
+-                    unit.unit,
++                    unit,
+                     K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK,
+                     K_AUDIO_UNIT_SCOPE_INPUT,
+                     0,
+                     (&callback as *const AURenderCallbackStruct).cast(),
+                     size_of::<AURenderCallbackStruct>() as u32,
+                 ),
+-                AudioUnitInitialize(unit.unit),
++                AudioUnitInitialize(unit),
+             ];
+             if let Some(s) = status.iter().find(|s| **s != 0) {
+                 error!("stream {stream_id}: setting up the output unit failed ({s})");
+@@ -229,11 +288,119 @@ impl CoreAudioBackend {
+                 "stream {stream_id}: output unit at {} Hz, {} channels, {} bits",
+                 format.sample_rate, format.channels_per_frame, format.bits_per_channel
+             );
+-            Ok(Some(unit))
++            Ok(Some(made))
++        }
++    }
++
++    /// The input queue for a capture stream, started.
++    fn open_input(&self, stream_id: u32) -> Result<Unit> {
++        let (format, period) = {
++            let streams = self.streams.read().unwrap();
++            let st = &streams[stream_id as usize];
++            (stream_format(st)?, u32::from(st.params.period_bytes))
++        };
++        // A period, or 10 ms if the guest gave none, per buffer.
++        let size = if period > 0 {
++            period
++        } else {
++            (format.sample_rate as u32 / 100) * format.bytes_per_frame
++        };
++        let context = Box::into_raw(Box::new(RenderContext {
++            streams: self.streams.clone(),
++            stream_id: stream_id as usize,
++        }));
++        let mut queue: AudioQueueRef = ptr::null_mut();
++        // SAFETY: plain Core Audio calls with valid pointers; on failure the
++        // queue made so far is disposed of by Unit's drop.
++        unsafe {
++            let status = AudioQueueNewInput(
++                &format,
++                capture,
++                context.cast(),
++                ptr::null(),
++                ptr::null(),
++                0,
++                &mut queue,
++            );
++            if status != 0 {
++                drop(Box::from_raw(context));
++                error!("stream {stream_id}: no input queue ({status})");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            let unit = Unit::Input { queue, context };
++            for _ in 0..3 {
++                let mut buffer = ptr::null_mut();
++                let status = AudioQueueAllocateBuffer(queue, size, &mut buffer);
++                if status != 0 || AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null()) != 0 {
++                    error!("stream {stream_id}: input buffers failed ({status})");
++                    return Err(Error::UnexpectedAudioBackendConfiguration);
++                }
++            }
++            let status = AudioQueueStart(queue, ptr::null());
++            if status != 0 {
++                error!("stream {stream_id}: starting the input queue failed ({status})");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            debug!(
++                "stream {stream_id}: input queue at {} Hz, {} channels, {} bits, {size} bytes a buffer",
++                format.sample_rate, format.channels_per_frame, format.bits_per_channel
++            );
++            Ok(unit)
+         }
+     }
+ }
+ 
++/// Copies what the microphone recorded into the stream's buffers, in order,
++/// giving each back to the guest once full; what finds no buffer is
++/// dropped. Then hands the queue its buffer back.
++unsafe extern "C" fn capture(
++    user_data: *mut c_void,
++    queue: AudioQueueRef,
++    buffer: *mut AudioQueueBuffer,
++    _start_time: *const c_void,
++    _number_packet_descriptions: u32,
++    _packet_descs: *const c_void,
++) {
++    // SAFETY: Core Audio passes the context set with the queue, which
++    // outlives it, and one of the queue's buffers, holding
++    // audio_data_byte_size bytes.
++    let (context, data) = unsafe {
++        let b = &*buffer;
++        (
++            &*(user_data as *const RenderContext),
++            std::slice::from_raw_parts(b.audio_data.cast::<u8>(), b.audio_data_byte_size as usize),
++        )
++    };
++    if let Ok(mut streams) = context.streams.write() {
++        if let Some(st) = streams.get_mut(context.stream_id) {
++            let mut start = 0;
++            while start < data.len() {
++                let Some(b) = st.buffers.front_mut() else {
++                    break;
++                };
++                let avail = (b.desc_len() as usize).saturating_sub(b.pos);
++                let n = avail.min(data.len() - start);
++                if n > 0 {
++                    match b.write_input(&data[start..start + n]) {
++                        Ok(w) if w > 0 => start += w as usize,
++                        _ => {
++                            error!("failed to write a buffer to the guest");
++                            break;
++                        }
++                    }
++                }
++                if b.pos >= b.desc_len() as usize {
++                    // Dropping the buffer gives it back to the guest.
++                    st.buffers.pop_front();
++                }
++            }
++        }
++    }
++    // SAFETY: the buffer came from this queue. Enqueueing fails harmlessly
++    // once the queue is stopping.
++    unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null()) };
++}
++
+ /// The guest's PCM layout as Core Audio's, interleaved.
+ fn stream_format(st: &Stream) -> Result<AudioStreamBasicDescription> {
+     let p = &st.params;
+@@ -407,9 +574,14 @@ impl AudioBackend for CoreAudioBackend {
+ 
+     fn start(&self, stream_id: u32) -> Result<()> {
+         self.state(stream_id, |s| s.start(), "start")?;
+-        if let Some(u) = self.units.lock().unwrap().get(&stream_id) {
++        let input = self.streams.read().unwrap()[stream_id as usize].direction == Direction::Input;
++        if input {
++            let unit = self.open_input(stream_id)?;
++            let old = self.units.lock().unwrap().insert(stream_id, unit);
++            drop(old);
++        } else if let Some(Unit::Output { unit, .. }) = self.units.lock().unwrap().get(&stream_id) {
+             // SAFETY: a unit made and initialized in `open`.
+-            let status = unsafe { AudioOutputUnitStart(u.unit) };
++            let status = unsafe { AudioOutputUnitStart(*unit) };
+             if status != 0 {
+                 error!("stream {stream_id}: starting the output unit failed ({status})");
+             }
+@@ -419,9 +591,20 @@ impl AudioBackend for CoreAudioBackend {
+ 
+     fn stop(&self, stream_id: u32) -> Result<()> {
+         self.state(stream_id, |s| s.stop(), "stop")?;
+-        if let Some(u) = self.units.lock().unwrap().get(&stream_id) {
++        let mut units = self.units.lock().unwrap();
++        match units.get(&stream_id) {
+             // SAFETY: as in `start`.
+-            unsafe { AudioOutputUnitStop(u.unit) };
++            Some(Unit::Output { unit, .. }) => unsafe {
++                AudioOutputUnitStop(*unit);
++            },
++            // The microphone is let go of as soon as the guest stops
++            // recording.
++            Some(Unit::Input { .. }) => {
++                let old = units.remove(&stream_id);
++                drop(units);
++                drop(old);
++            }
++            None => {}
+         }
+         Ok(())
+     }
+-- 
+2.56.1
+
