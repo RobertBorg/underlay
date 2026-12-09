@@ -1,0 +1,118 @@
+// macOS events to evdev events for the guest.
+import AppKit
+
+enum Evdev {
+    static let syn: UInt16 = 0x00, key: UInt16 = 0x01, rel: UInt16 = 0x02, abs: UInt16 = 0x03
+    static let btnLeft: UInt16 = 0x110, btnRight: UInt16 = 0x111, btnMiddle: UInt16 = 0x112
+    static let btnSide: UInt16 = 0x113, btnExtra: UInt16 = 0x114
+    static let relHWheel: UInt16 = 0x06, relWheel: UInt16 = 0x08
+    static let relWheelHiRes: UInt16 = 0x0b, relHWheelHiRes: UInt16 = 0x0c
+    static let report = Proto.Event(type: syn, code: 0, value: 0)
+
+    /// macOS virtual key code to Linux KEY_*, for an ANSI or ISO Magic
+    /// Keyboard. The guest applies its own layout.
+    static let keys: [UInt16: UInt16] = [
+        0x00: 30, 0x01: 31, 0x02: 32, 0x03: 33, 0x04: 35, 0x05: 34, 0x06: 44, 0x07: 45,
+        0x08: 46, 0x09: 47, 0x0A: 86, 0x0B: 48, 0x0C: 16, 0x0D: 17, 0x0E: 18, 0x0F: 19,
+        0x10: 21, 0x11: 20, 0x12: 2, 0x13: 3, 0x14: 4, 0x15: 5, 0x16: 7, 0x17: 6,
+        0x18: 13, 0x19: 10, 0x1A: 8, 0x1B: 12, 0x1C: 9, 0x1D: 11, 0x1E: 27, 0x1F: 24,
+        0x20: 22, 0x21: 26, 0x22: 23, 0x23: 25, 0x24: 28, 0x25: 38, 0x26: 36, 0x27: 40,
+        0x28: 37, 0x29: 39, 0x2A: 43, 0x2B: 51, 0x2C: 53, 0x2D: 49, 0x2E: 50, 0x2F: 52,
+        0x30: 15, 0x31: 57, 0x32: 41, 0x33: 14, 0x35: 1, 0x36: 126, 0x37: 125, 0x38: 42,
+        0x39: 58, 0x3A: 56, 0x3B: 29, 0x3C: 54, 0x3D: 100, 0x3E: 97, 0x3F: 464, 0x40: 187,
+        0x41: 83, 0x43: 55, 0x45: 78, 0x47: 69, 0x48: 115, 0x49: 114, 0x4A: 113, 0x4B: 98,
+        0x4C: 96, 0x4E: 74, 0x4F: 188, 0x50: 189, 0x51: 117, 0x52: 82, 0x53: 79, 0x54: 80,
+        0x55: 81, 0x56: 75, 0x57: 76, 0x58: 77, 0x59: 71, 0x5A: 190, 0x5B: 72, 0x5C: 73,
+        0x5D: 124, 0x5E: 89, 0x5F: 121, 0x60: 63, 0x61: 64, 0x62: 65, 0x63: 61, 0x64: 66,
+        0x65: 67, 0x66: 94, 0x67: 87, 0x68: 92, 0x69: 183, 0x6A: 186, 0x6B: 70, 0x6D: 68,
+        0x6F: 88, 0x71: 119, 0x72: 110, 0x73: 102, 0x74: 104, 0x75: 111, 0x76: 62,
+        0x77: 107, 0x78: 60, 0x79: 109, 0x7A: 59, 0x7B: 105, 0x7C: 106, 0x7D: 108, 0x7E: 103,
+    ]
+
+    /// The modifier flag each modifier key toggles, to tell press from
+    /// release in flagsChanged.
+    static let modifierFlag: [UInt16: NSEvent.ModifierFlags] = [
+        0x38: .shift, 0x3C: .shift, 0x3B: .control, 0x3E: .control,
+        0x3A: .option, 0x3D: .option, 0x37: .command, 0x36: .command,
+        0x39: .capsLock, 0x3F: .function,
+    ]
+
+    // Device-dependent bits telling the left and right modifier apart.
+    static let sideMask: [UInt16: UInt] = [
+        0x38: 0x02, 0x3C: 0x04, 0x3B: 0x01, 0x3E: 0x2000, 0x3A: 0x20, 0x3D: 0x40,
+        0x37: 0x08, 0x36: 0x10,
+    ]
+}
+
+/// Turns one window's events into input frames for its scanout.
+final class InputTranslator {
+    let scanout: Int
+    let send: (UInt8, [Proto.Event]) -> Void
+    private var wheelRemainder = (x: 0.0, y: 0.0)
+
+    init(scanout: Int, send: @escaping (UInt8, [Proto.Event]) -> Void) {
+        self.scanout = scanout
+        self.send = send
+    }
+
+    private func keyboard(_ events: [Proto.Event]) { send(Proto.keyboard, events + [Evdev.report]) }
+    private func pointer(_ events: [Proto.Event]) { send(Proto.pointer(scanout), events + [Evdev.report]) }
+
+    func key(_ e: NSEvent, down: Bool) {
+        guard !e.isARepeat, let code = Evdev.keys[e.keyCode] else { return }
+        keyboard([.init(type: Evdev.key, code: code, value: down ? 1 : 0)])
+    }
+
+    func flagsChanged(_ e: NSEvent) {
+        guard let code = Evdev.keys[e.keyCode], let flag = Evdev.modifierFlag[e.keyCode] else { return }
+        let down: Bool
+        if let side = Evdev.sideMask[e.keyCode] {
+            down = e.modifierFlags.rawValue & side != 0
+        } else {
+            down = e.modifierFlags.contains(flag)
+        }
+        if e.keyCode == 0x39 {
+            // Caps Lock reports its lock state; the guest wants a key press.
+            keyboard([.init(type: Evdev.key, code: code, value: 1), Evdev.report,
+                      .init(type: Evdev.key, code: code, value: 0)])
+            return
+        }
+        keyboard([.init(type: Evdev.key, code: code, value: down ? 1 : 0)])
+    }
+
+    func move(to p: NSPoint, in bounds: NSRect) {
+        let fx = min(max(p.x / bounds.width, 0), 1)
+        let fy = min(max(1 - p.y / bounds.height, 0), 1)
+        pointer([.init(type: Evdev.abs, code: 0, value: Int32((fx * Double(Proto.absMax)).rounded())),
+                 .init(type: Evdev.abs, code: 1, value: Int32((fy * Double(Proto.absMax)).rounded()))])
+    }
+
+    func button(_ e: NSEvent, down: Bool) {
+        let code: UInt16
+        switch e.buttonNumber {
+        case 0: code = Evdev.btnLeft
+        case 1: code = Evdev.btnRight
+        case 2: code = Evdev.btnMiddle
+        case 3: code = Evdev.btnSide
+        case 4: code = Evdev.btnExtra
+        default: return
+        }
+        pointer([.init(type: Evdev.key, code: code, value: down ? 1 : 0)])
+    }
+
+    /// Wheel and two-finger scrolling as high-resolution wheel steps, 120
+    /// to a notch. macOS has already applied natural scrolling.
+    func scroll(_ e: NSEvent) {
+        let perPoint = e.hasPreciseScrollingDeltas ? 120.0 / 12.0 : 120.0
+        wheelRemainder.x += e.scrollingDeltaX * perPoint
+        wheelRemainder.y += e.scrollingDeltaY * perPoint
+        let hx = wheelRemainder.x.rounded(.towardZero), hy = wheelRemainder.y.rounded(.towardZero)
+        wheelRemainder.x -= hx
+        wheelRemainder.y -= hy
+        var events: [Proto.Event] = []
+        if hy != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relWheelHiRes, value: Int32(hy))) }
+        // Linux's horizontal axis points the other way.
+        if hx != 0 { events.append(.init(type: Evdev.rel, code: Evdev.relHWheelHiRes, value: Int32(-hx))) }
+        if !events.isEmpty { pointer(events) }
+    }
+}

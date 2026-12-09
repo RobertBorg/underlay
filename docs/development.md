@@ -16,7 +16,13 @@ time.
 
 ```sh
 vendor/build.sh          # or: vendor/build.sh libkrun, after changing its patches
+dist/dev-build.sh        # underlayd, signed for the hypervisor, and the app
+host/.build/release/Underlay --underlayd target/release/underlayd [--windowed] -- \
+    --kernel Image --initrd initramfs.img --disk root.img --net gvproxy.sock
 ```
+
+The app adds a `--display` per screen, the control socket and the display
+service to `underlayd`'s arguments. Ctrl+Option+Command+Q stops the guest.
 
 ## Layout
 
@@ -32,7 +38,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel |
 | `crates/underlay-agent` | Guest service: notch, Wi-Fi and Bluetooth state, power, clipboard | not started |
 | `crates/underlay-probe` | Guest Wayland client the harness drives for frames and latency | not started |
-| `host/` | The Swift app: window, input capture, hardware sources, Touch ID | not started |
+| `host/` | The Swift app: window, input capture, hardware sources, Touch ID | full-screen window per display, keyboard and pointer |
 | `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
 | `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
 | `guest/image` | The mkosi definition of the base image | not started |

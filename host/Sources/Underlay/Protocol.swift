@@ -1,0 +1,69 @@
+// Mirrors crates/underlay-proto. Change both together.
+import Foundation
+
+enum Proto {
+    static let version: UInt32 = 1
+    static let headerLength = 8
+    static let absMax: Int32 = 32767
+
+    enum Kind: UInt16 {
+        case hello = 1, input = 2, shown = 3, stop = 4
+    }
+
+    // Display channel message ids and the surfaces per scanout.
+    static let ring = 3
+    static let surfaces: Int32 = 0x5501
+    static let frame: Int32 = 0x5502
+    static let disabled: Int32 = 0x5503
+
+    struct Event {
+        var type: UInt16
+        var code: UInt16
+        var value: Int32
+    }
+
+    static let keyboard: UInt8 = 0
+    static func pointer(_ scanout: Int) -> UInt8 { UInt8(1 + scanout) }
+
+    static func frame(_ kind: Kind, _ payload: Data) -> Data {
+        var d = Data(capacity: headerLength + payload.count)
+        d.append(le: UInt32(payload.count))
+        d.append(le: kind.rawValue)
+        d.append(le: UInt16(0))
+        d.append(payload)
+        return d
+    }
+
+    static func hello() -> Data {
+        var p = Data()
+        p.append(le: version)
+        p.append(le: UInt32(getpid()))
+        return frame(.hello, p)
+    }
+
+    static func input(_ device: UInt8, _ events: [Event]) -> Data {
+        var p = Data([device, 0, 0, 0])
+        for e in events {
+            p.append(le: e.type)
+            p.append(le: e.code)
+            p.append(le: e.value)
+        }
+        return frame(.input, p)
+    }
+
+    static func shown(scanout: UInt32, generation: UInt32, index: UInt32, seq: UInt64, hostTime: UInt64) -> Data {
+        var p = Data()
+        for v in [scanout, generation, index, 0] { p.append(le: v) }
+        p.append(le: seq)
+        p.append(le: hostTime)
+        return frame(.shown, p)
+    }
+
+    static func stop() -> Data { frame(.stop, Data()) }
+}
+
+extension Data {
+    mutating func append<T: FixedWidthInteger>(le v: T) {
+        Swift.withUnsafeBytes(of: v.littleEndian) { append(contentsOf: $0) }
+    }
+}
