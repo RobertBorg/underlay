@@ -1,5 +1,6 @@
 //! The control socket to the app: hello, input, display feedback, stop.
 
+use crate::display::Displays;
 use crate::input::Inputs;
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
@@ -29,11 +30,11 @@ impl Control {
     /// Serves the socket on a thread of its own until the app goes away.
     /// Input goes to `inputs`; a stop request, or the app closing the
     /// socket, writes to `shutdown` so the guest powers off.
-    pub fn serve(mut self, inputs: &'static Inputs, shutdown: RawFd) {
+    pub fn serve(mut self, inputs: &'static Inputs, displays: &'static Displays, shutdown: RawFd) {
         std::thread::Builder::new()
             .name("control".into())
             .spawn(move || {
-                match self.run(inputs) {
+                match self.run(inputs, displays) {
                     Ok(()) => log::info!("control: app asked to stop"),
                     Err(e) => log::warn!("control: {e:#}; stopping the guest"),
                 }
@@ -44,7 +45,7 @@ impl Control {
             .expect("spawning the control thread");
     }
 
-    fn run(&mut self, inputs: &'static Inputs) -> Result<()> {
+    fn run(&mut self, inputs: &'static Inputs, displays: &'static Displays) -> Result<()> {
         let mut buf = Vec::with_capacity(64 * 1024);
         let mut chunk = [0u8; 16 * 1024];
         let mut hello = false;
@@ -83,6 +84,7 @@ impl Control {
                     } => {
                         log::trace!("scanout {scanout}: frame {seq} shown at {host_time_ns}");
                     }
+                    Frame::Displays(states) => displays.update(&states),
                     Frame::Stop => return Ok(()),
                 }
             }

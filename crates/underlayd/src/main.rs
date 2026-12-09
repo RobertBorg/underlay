@@ -35,7 +35,9 @@ struct Args {
     /// Guest memory in MiB.
     #[arg(long, default_value_t = 8192)]
     memory: u32,
-    /// Displays, as WIDTHxHEIGHT@HZ. The first is scanout 0.
+    /// Displays, as WIDTHxHEIGHT[@HZ][,off], one scanout each in order. The
+    /// app turns them on and off as screens come and go; ",off" starts one
+    /// disconnected.
     #[arg(long = "display", default_value = "2560x1440@120")]
     displays: Vec<DisplayMode>,
     /// Network through a vfkit-style unixgram socket (gvproxy -listen-vfkit).
@@ -66,19 +68,25 @@ struct DisplayMode {
     width: u32,
     height: u32,
     hz: u32,
+    on: bool,
 }
 
 impl std::str::FromStr for DisplayMode {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        let bad = || format!("{s:?} is not WIDTHxHEIGHT[@HZ]");
-        let (size, hz) = s.split_once('@').unwrap_or((s, "60"));
+        let bad = || format!("{s:?} is not WIDTHxHEIGHT[@HZ][,off]");
+        let (mode, on) = match s.strip_suffix(",off") {
+            Some(m) => (m, false),
+            None => (s, true),
+        };
+        let (size, hz) = mode.split_once('@').unwrap_or((mode, "60"));
         let (w, h) = size.split_once('x').ok_or_else(bad)?;
         let p = |v: &str| v.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(bad);
         Ok(DisplayMode {
             width: p(w)?,
             height: p(h)?,
             hz: p(hz)?,
+            on,
         })
     }
 }
@@ -138,7 +146,18 @@ fn main() -> Result<()> {
             )?;
         }
     }
-    let display: &'static mut display::Display = Box::leak(Box::new(display::Display::new(sink)?));
+    let states = (args.displays.iter().enumerate())
+        .map(|(i, d)| underlay_proto::DisplayState {
+            scanout: i as u32,
+            enabled: d.on,
+            width: d.width,
+            height: d.height,
+            refresh_hz: d.hz,
+            ..Default::default()
+        })
+        .collect();
+    let displays: &'static display::Displays = Box::leak(Box::new(display::Displays::new(states)?));
+    let display: &'static mut display::Display = Box::leak(Box::new(display::Display::new(displays, sink)?));
     let backend = display.backend();
     unsafe {
         k(
@@ -216,7 +235,7 @@ fn main() -> Result<()> {
         krun::krun_get_shutdown_eventfd(ctx)
     })?;
     if let Some(control) = control {
-        control.serve(inputs, shutdown);
+        control.serve(inputs, displays, shutdown);
     }
 
     log::info!("starting the guest: {} vCPUs, {} MiB", args.cpus, args.memory);

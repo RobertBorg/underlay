@@ -18,6 +18,7 @@ pub const COMPAT_NET_FEATURES: u32 =
 
 pub const DISPLAY_FEATURE_BASIC_FRAMEBUFFER: u64 = 1;
 pub const DISPLAY_FEATURE_BLOB_SCANOUT: u64 = 2;
+pub const DISPLAY_FEATURE_HOTPLUG: u64 = 4;
 
 pub const DISPLAY_ERR_INTERNAL: i32 = -1;
 pub const DISPLAY_ERR_INVALID_SCANOUT_ID: i32 = -3;
@@ -57,6 +58,18 @@ pub struct krun_display_blob {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct krun_display_mode {
+    pub enabled: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+    pub width_mm: u16,
+    pub height_mm: u16,
+    pub reserved: u32,
+}
+
+#[repr(C)]
 #[derive(Default)]
 pub struct krun_display_vtable {
     pub destroy: Option<destroy_fn>,
@@ -66,6 +79,8 @@ pub struct krun_display_vtable {
     pub present_frame: Option<unsafe extern "C" fn(*mut c_void, u32, u32, *const krun_rect) -> i32>,
     pub present_blob: Option<unsafe extern "C" fn(*mut c_void, u32, *const krun_display_blob, *const krun_rect) -> i32>,
     pub release_blob: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    pub get_change_fd: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub query_display: Option<unsafe extern "C" fn(*mut c_void, u32, *mut krun_display_mode) -> i32>,
 }
 
 #[repr(C)]

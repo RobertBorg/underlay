@@ -7,7 +7,7 @@
 //! Either way the app is then told which surface is newest, over the
 //! display channel.
 
-use crate::krun::{self, krun_display_blob, krun_rect};
+use crate::krun::{self, krun_display_blob, krun_display_mode, krun_rect};
 use crate::mach::Sink;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -22,10 +22,123 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureUsage,
 };
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::NonNull;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use underlay_proto::DisplayState;
 use underlay_proto::display::RING;
+
+const REPLUG_GAP: Duration = Duration::from_millis(300);
+
+/// Which scanouts have a display, shared between the control socket, which
+/// the app updates it from, and libkrun, which asks when woken.
+pub struct Displays {
+    states: Mutex<Vec<DisplayState>>,
+    /// Counts updates, so a pending replug yields to a newer one.
+    serial: AtomicU64,
+    wake_rx: OwnedFd,
+    wake_tx: OwnedFd,
+}
+
+impl Displays {
+    pub fn new(states: Vec<DisplayState>) -> anyhow::Result<Displays> {
+        let mut fds = [0; 2];
+        // SAFETY: room for the two descriptors pipe() writes.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        for fd in fds {
+            // SAFETY: fcntl on descriptors we just made.
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+        }
+        // SAFETY: pipe() gave us these to own.
+        let (wake_rx, wake_tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        Ok(Displays {
+            states: Mutex::new(states),
+            serial: AtomicU64::new(0),
+            wake_rx,
+            wake_tx,
+        })
+    }
+
+    /// Applies the app's changes and wakes libkrun to pass them on.
+    ///
+    /// A connected display whose size changes is a different monitor on the
+    /// same port, or a new mode chosen on the Mac. The guest sees that as an
+    /// unplug and a replug: compositors pick a mode when a display connects,
+    /// and keep the old one, which may no longer exist, when only the mode
+    /// list changes.
+    pub fn update(&'static self, changes: &[DisplayState]) {
+        let serial = self.serial.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut replug = Vec::new();
+        {
+            let mut states = self.states.lock().unwrap();
+            for c in changes {
+                let Some(s) = states.get_mut(c.scanout as usize) else {
+                    log::warn!("display {} does not exist; the guest has {}", c.scanout, states.len());
+                    continue;
+                };
+                log::info!(
+                    "display {}: {}",
+                    c.scanout,
+                    if c.enabled {
+                        format!("{}x{}@{}", c.width, c.height, c.refresh_hz)
+                    } else {
+                        "off".into()
+                    }
+                );
+                if s.enabled && c.enabled && (s.width, s.height) != (c.width, c.height) {
+                    s.enabled = false;
+                    replug.push(*c);
+                } else {
+                    *s = *c;
+                }
+            }
+        }
+        self.wake();
+        if !replug.is_empty() {
+            std::thread::spawn(move || {
+                // Long enough for the guest to see the display go.
+                std::thread::sleep(REPLUG_GAP);
+                if self.serial.load(Ordering::Acquire) != serial {
+                    return;
+                }
+                let mut states = self.states.lock().unwrap();
+                for c in replug {
+                    states[c.scanout as usize] = c;
+                }
+                drop(states);
+                self.wake();
+            });
+        }
+    }
+
+    fn wake(&self) {
+        // SAFETY: a one-byte write to our own non-blocking pipe; a full pipe
+        // is already a wakeup.
+        unsafe { libc::write(self.wake_tx.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+    }
+
+    fn mode(&self, id: u32) -> Option<krun_display_mode> {
+        let states = self.states.lock().unwrap();
+        let s = states.get(id as usize)?;
+        Some(krun_display_mode {
+            enabled: s.enabled as u32,
+            width: s.width,
+            height: s.height,
+            refresh_rate: s.refresh_hz,
+            width_mm: s.width_mm,
+            height_mm: s.height_mm,
+            reserved: 0,
+        })
+    }
+}
 
 type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 
@@ -54,6 +167,7 @@ struct Scanout {
 }
 
 pub struct Display {
+    displays: &'static Displays,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn objc2_metal::MTLCommandQueue>>,
     sink: Option<Sink>,
@@ -112,12 +226,13 @@ fn descriptor(format: MTLPixelFormat, width: u32, height: u32) -> Retained<MTLTe
 }
 
 impl Display {
-    pub fn new(sink: Option<Sink>) -> anyhow::Result<Display> {
+    pub fn new(displays: &'static Displays, sink: Option<Sink>) -> anyhow::Result<Display> {
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| anyhow::anyhow!("no Metal device"))?;
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| anyhow::anyhow!("no Metal command queue"))?;
         Ok(Display {
+            displays,
             device,
             queue,
             sink,
@@ -329,7 +444,9 @@ impl Display {
     /// must outlive the VM.
     pub fn backend(&'static mut self) -> krun::krun_display_backend {
         krun::krun_display_backend {
-            features: krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER | krun::DISPLAY_FEATURE_BLOB_SCANOUT,
+            features: krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+                | krun::DISPLAY_FEATURE_BLOB_SCANOUT
+                | krun::DISPLAY_FEATURE_HOTPLUG,
             create_userdata: self as *mut Display as *const c_void,
             create: Some(create),
             vtable: krun::krun_display_vtable {
@@ -340,6 +457,8 @@ impl Display {
                 present_frame: Some(present_frame),
                 present_blob: Some(present_blob),
                 release_blob: Some(release_blob),
+                get_change_fd: Some(get_change_fd),
+                query_display: Some(query_display),
             },
         }
     }
@@ -411,4 +530,19 @@ unsafe extern "C" fn present_blob(
 unsafe extern "C" fn release_blob(instance: *mut c_void, resource_id: u32) -> i32 {
     unsafe { display(instance) }.blobs.remove(&resource_id);
     0
+}
+
+unsafe extern "C" fn get_change_fd(instance: *mut c_void) -> c_int {
+    unsafe { display(instance) }.displays.wake_rx.as_raw_fd()
+}
+
+unsafe extern "C" fn query_display(instance: *mut c_void, id: u32, mode: *mut krun_display_mode) -> i32 {
+    match unsafe { display(instance) }.displays.mode(id) {
+        Some(m) => {
+            // SAFETY: libkrun passes a valid out pointer.
+            unsafe { *mode = m };
+            0
+        }
+        None => krun::DISPLAY_ERR_INVALID_SCANOUT_ID,
+    }
 }
