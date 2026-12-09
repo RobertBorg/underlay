@@ -1,0 +1,59 @@
+# Development
+
+```sh
+cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+```
+
+## Layout
+
+The tree is split by where code runs, since the three parts build with
+different toolchains for different systems. Rust that runs on the Mac and
+Rust that runs in the guest share one workspace in `crates/`; the guest
+crates build for `aarch64-unknown-linux-gnu`.
+
+| Path | Contents | State |
+|---|---|---|
+| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle` suite |
+| `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | not started |
+| `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | not started |
+| `crates/underlay-agent` | Guest service: notch, Wi-Fi and Bluetooth state, power, clipboard | not started |
+| `crates/underlay-probe` | Guest Wayland client the harness drives for frames and latency | not started |
+| `host/` | The Swift app: window, input capture, hardware sources, Touch ID | not started |
+| `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
+| `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
+| `guest/image` | The mkosi definition of the base image | not started |
+| `dist/` | Entitlements, launchd agent, signing | not started |
+| `vendor/libkrun` | libkrun, a pinned fork, as a submodule | not started |
+| `docs/` | The documents | |
+
+Changes to the desktop itself go to `seg6/dotfiles` as pull requests, in a
+`guest` package beside `workstation`, never here.
+
+## The harness
+
+Every claim of done carries a number from a suite. Each run writes
+`local/results/<suite>-<label>-<unix time>.json` with the machine, the
+macOS build, the commit (with `-dirty` when the tree had changes), the
+image version and the power state. `local/` is not tracked: results,
+baselines and working notes describe one machine, not the project.
+
+```sh
+cargo build --release
+# Native baseline: ten minutes, with powermetrics, so it counts for a gate.
+sudo ./target/release/underlay-bench idle --label native --powermetrics
+# The VMM against that baseline.
+sudo ./target/release/underlay-bench idle --label underlay --target underlayd \
+    --powermetrics --baseline local/results/idle-native-<time>.json
+```
+
+A run shorter than ten minutes or without powermetrics is marked
+unofficial in its result and in what it prints. Missing data is recorded as
+missing, never as zero: a target that exits mid-run has gaps, not idle
+samples.
+
+| Suite | State |
+|---|---|
+| `idle` | Host CPU of the target, idle wakeups per process (`top -l -d`, no root), package power and kernel wakeups (`powermetrics`, root) |
+| `drain`, `drain-light`, `frames`, `latency`, `scroll`, `gpu`, `wake`, `boot`, `soak`, `io`, `net` | not started |
