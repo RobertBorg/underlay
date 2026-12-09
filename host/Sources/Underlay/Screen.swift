@@ -24,7 +24,27 @@ final class ScreenView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: blank) }
+    /// The guest's cursor, shown by the host so it follows the mouse with
+    /// no frame of delay; hidden while the guest draws its own or has none.
+    private var cursor: NSCursor?
+
+    /// Sets the guest's cursor from its pixels, which are the scanout's.
+    func setCursor(_ c: (image: CGImage, hot: CGPoint)?) {
+        if let c {
+            let scale = window?.backingScaleFactor ?? 2
+            let size = NSSize(width: CGFloat(c.image.width) / scale, height: CGFloat(c.image.height) / scale)
+            cursor = NSCursor(image: NSImage(cgImage: c.image, size: size),
+                              hotSpot: NSPoint(x: c.hot.x / scale, y: c.hot.y / scale))
+        } else {
+            cursor = nil
+        }
+        window?.invalidateCursorRects(for: self)
+        if let w = window, w.isKeyWindow, bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil)) {
+            (cursor ?? blank).set()
+        }
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: cursor ?? blank) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

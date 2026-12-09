@@ -1,7 +1,7 @@
-From bbbb9dbacf533944128b307b1898af6f0da45300 Mon Sep 17 00:00:00 2001
+From e8f207c732744dea0d111e6597af79c0a6e4f2ff Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 09:50:56 +0100
-Subject: [PATCH 3/7] virtio/gpu: handle SET_SCANOUT_BLOB
+Subject: [PATCH 3/8] virtio/gpu: handle SET_SCANOUT_BLOB
 
 Compositors scan out blob resources, and the command panicked. Validate
 the format, stride and size against the resource, enable the scanout, and
@@ -9,12 +9,12 @@ on flush copy rows from the blob's host mapping at the given stride and
 offset into the display backend's frame. Reconfigure the backend only
 when the size or format changes, not on every page flip.
 ---
- src/devices/src/virtio/gpu/virtio_gpu.rs | 129 ++++++++++++++++++++++-
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 130 ++++++++++++++++++++++-
  src/devices/src/virtio/gpu/worker.rs     |  12 ++-
- 2 files changed, 137 insertions(+), 4 deletions(-)
+ 2 files changed, 138 insertions(+), 4 deletions(-)
 
 diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
-index 2db6e6e..430412e 100644
+index 2db6e6e..c3e6a15 100644
 --- a/src/devices/src/virtio/gpu/virtio_gpu.rs
 +++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
 @@ -151,6 +151,16 @@ pub struct VirtioGpuScanout {
@@ -171,6 +171,14 @@ index 2db6e6e..430412e 100644
              // Present the frame even if the read failed: the display API has no
              // way to release it, and a backend may not hand out another one.
              self.display_backend
+@@ -1178,6 +1305,7 @@ mod test {
+             resource_id: 1,
+             width: 2,
+             height: 2,
++            blob: None,
+         };
+         let mut frame = [0u8; 2 * 2 * 4];
+         VirtioGpu::read_2d_resource(&mut rutabaga, resource, &scanout, &mut frame).unwrap();
 diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
 index 64a6b61..0e17c46 100644
 --- a/src/devices/src/virtio/gpu/worker.rs

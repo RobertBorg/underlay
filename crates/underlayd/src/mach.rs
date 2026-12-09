@@ -9,7 +9,7 @@ use mach2::message::*;
 use mach2::port::{MACH_PORT_NULL, mach_port_t};
 use mach2::traps::mach_task_self;
 use std::ffi::CString;
-use underlay_proto::display::{DISABLED, FRAME, RING, SURFACES};
+use underlay_proto::display::{CURSOR, CURSOR_MAX, DISABLED, FRAME, RING, SURFACES};
 
 #[repr(C)]
 struct SurfacesMsg {
@@ -37,6 +37,17 @@ struct FrameMsg {
 struct DisabledMsg {
     header: mach_msg_header_t,
     scanout: u32,
+}
+
+#[repr(C)]
+struct CursorMsg {
+    header: mach_msg_header_t,
+    scanout: u32,
+    width: u32,
+    height: u32,
+    hot_x: u32,
+    hot_y: u32,
+    pixels: [u8; CURSOR_MAX * CURSOR_MAX * 4],
 }
 
 /// Surfaces must arrive; a frame that cannot be queued within this is
@@ -157,5 +168,28 @@ impl Sink {
         self.send(&mut msg, SURFACES_TIMEOUT_MS)
             .map_err(|kr| anyhow::anyhow!("sending scanout {scanout} disabled: {kr:#x}"))
             .context("display channel")
+    }
+
+    /// Sets the scanout's cursor from `rows` of BGRA pixels, or hides it.
+    pub fn cursor(&self, scanout: u32, image: Option<(u32, u32, u32, u32, &[u8])>) -> Result<()> {
+        let mut msg = Box::new(CursorMsg {
+            header: header(self.port, CURSOR, size_of::<CursorMsg>(), false),
+            scanout,
+            width: 0,
+            height: 0,
+            hot_x: 0,
+            hot_y: 0,
+            pixels: [0; CURSOR_MAX * CURSOR_MAX * 4],
+        });
+        if let Some((width, height, hot_x, hot_y, pixels)) = image {
+            let (w, h) = (width.min(CURSOR_MAX as u32), height.min(CURSOR_MAX as u32));
+            for y in 0..h as usize {
+                let src = &pixels[y * width as usize * 4..][..w as usize * 4];
+                msg.pixels[y * w as usize * 4..][..w as usize * 4].copy_from_slice(src);
+            }
+            (msg.width, msg.height, msg.hot_x, msg.hot_y) = (w, h, hot_x.min(w - 1), hot_y.min(h - 1));
+        }
+        self.send(&mut *msg, SURFACES_TIMEOUT_MS)
+            .map_err(|kr| anyhow::anyhow!("sending scanout {scanout}'s cursor: {kr:#x}"))
     }
 }

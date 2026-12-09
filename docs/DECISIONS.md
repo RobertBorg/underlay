@@ -249,3 +249,22 @@ filesystem at the next boot.
 
 Our packages come with the app for now. Updates to them through a pacman
 repository of our own are for when the app is published.
+
+## 10. The guest's cursor is the Mac's cursor
+
+*2026-12-09*
+
+A guest compositor that draws the pointer into its frames puts the whole
+frame pipeline between the mouse and what is seen: the motion goes to the
+guest, a frame is drawn, flushed and paced to the next vsync. It also
+draws a frame for every motion. With virtio-gpu's cursor plane the guest
+only says what the cursor looks like; `underlayd` sends that image to the
+app, which makes it the `NSCursor` over that display. The window server
+then draws it where the mouse is, with no delay, and the guest redraws
+nothing when the pointer moves.
+
+The guest's own cursor positions are not forwarded. The pointer the guest
+follows is the Mac's (absolute positions from the app), so the two agree;
+a guest that warps the pointer or confines it does not move the Mac's.
+A compositor that draws its own cursor still works, under a hidden Mac
+cursor.

@@ -1,7 +1,7 @@
-From 09becf7e44fffcd50f751a29e564ee4376bbdbef Mon Sep 17 00:00:00 2001
+From 5473d09bd8df984af955176df5ff23b035b0b118 Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 10:01:18 +0100
-Subject: [PATCH 4/7] display: let backends show blob scanouts in place
+Subject: [PATCH 4/8] display: let backends show blob scanouts in place
 
 A blob scanout is already in host memory, mapped for the guest, yet the
 GPU device copied every frame of it row by row into a frame from
@@ -26,7 +26,7 @@ before this, with the new methods read as NULL.
  6 files changed, 180 insertions(+), 8 deletions(-)
 
 diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
-index 430412e..948e21f 100644
+index c3e6a15..d60b588 100644
 --- a/src/devices/src/virtio/gpu/virtio_gpu.rs
 +++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
 @@ -1,4 +1,4 @@

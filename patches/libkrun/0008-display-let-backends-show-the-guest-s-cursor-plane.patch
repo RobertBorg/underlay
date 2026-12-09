@@ -1,0 +1,462 @@
+From 5ac14d083d9f9ae2466ab1bc3c60b5bdde82329e Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 13:33:25 +0100
+Subject: [PATCH 8/8] display: let backends show the guest's cursor plane
+
+The cursor queue was never serviced: the guest's cursor commands piled
+up until the queue was full, after which a guest that set a hardware
+cursor waited forever. Compositors on virtio-gpu had to be told to draw
+the cursor themselves.
+
+The GPU worker now services the cursor queue. With the new
+KRUN_DISPLAY_FEATURE_CURSOR, UPDATE_CURSOR reads the cursor resource (a
+2D resource through its host copy, a blob through its mapping) and hands
+the image, hot spot and position to set_cursor; resource 0 hides the
+cursor, and MOVE_CURSOR goes to move_cursor. A host that shows the image
+as its own cursor follows the mouse with no frame of delay, and the guest
+no longer redraws a frame for every pointer motion. Without the feature
+the commands are completed and nothing is shown.
+---
+ src/devices/src/virtio/gpu/device.rs     |  4 +-
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 80 +++++++++++++++++++++++-
+ src/devices/src/virtio/gpu/worker.rs     | 41 +++++++++---
+ src/display/libkrun_display.h            | 45 +++++++++++++
+ src/display/src/c_to_rust.rs             | 36 ++++++++++-
+ src/display/src/lib.rs                   |  2 +
+ src/display/src/rust_to_c.rs             | 27 +++++++-
+ src/libkrun/src/lib.rs                   |  6 +-
+ 8 files changed, 224 insertions(+), 17 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/device.rs b/src/devices/src/virtio/gpu/device.rs
+index 2017e35..9b60345 100644
+--- a/src/devices/src/virtio/gpu/device.rs
++++ b/src/devices/src/virtio/gpu/device.rs
+@@ -214,7 +214,7 @@ impl VirtioDevice for Gpu {
+         interrupt: InterruptTransport,
+         queues: Vec<DeviceQueue>,
+     ) -> ActivateResult {
+-        let [control_q, _cursor_q]: [_; defs::NUM_QUEUES] = queues.try_into().map_err(|_| {
++        let [control_q, cursor_q]: [_; defs::NUM_QUEUES] = queues.try_into().map_err(|_| {
+             error!(
+                 "Cannot perform activate. Expected {} queue(s)",
+                 defs::NUM_QUEUES
+@@ -227,9 +227,9 @@ impl VirtioDevice for Gpu {
+             None => panic!("virtio_gpu: missing SHM region"),
+         };
+ 
+-        // cursor queue not used by worker
+         let worker = Worker::new(
+             control_q,
++            cursor_q,
+             mem.clone(),
+             interrupt.clone(),
+             shm_region,
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 338b7be..7cac8e7 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -16,7 +16,8 @@ use super::protocol::{
+ #[cfg(target_os = "macos")]
+ use crossbeam_channel::{unbounded, Sender};
+ use krun_display::{
+-    DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendInstance, Rect, ResourceFormat,
++    Cursor, DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendInstance, Rect,
++    ResourceFormat,
+ };
+ use libc::c_void;
+ #[cfg(target_os = "macos")]
+@@ -712,6 +713,83 @@ impl VirtioGpu {
+         rutabaga.transfer_read(0, resource.id, transfer, Some(IoSliceMut::new(output)))
+     }
+ 
++    /// Shows `resource_id` as the scanout's cursor, or hides the cursor when it is 0. Without a
++    /// backend that shows cursors the command is accepted and nothing happens.
++    pub fn update_cursor(
++        &mut self,
++        scanout_id: u32,
++        resource_id: u32,
++        hot: (u32, u32),
++        pos: (u32, u32),
++    ) -> VirtioGpuResult {
++        if !self.display_backend.supports_cursor() {
++            return Ok(OkNoData);
++        }
++        if resource_id == 0 {
++            self.display_backend.set_cursor(scanout_id, None)?;
++            return Ok(OkNoData);
++        }
++        let resource = *self
++            .resources
++            .get(&resource_id)
++            .ok_or(ErrInvalidResourceId)?;
++        // Cursors are small; the guest's driver uses 64x64.
++        let (width, height) = (resource.width.min(256), resource.height.min(256));
++        let row = width as usize * ResourceFormat::BYTES_PER_PIXEL;
++        let mut pixels = vec![0u8; row * height as usize];
++        let read = if resource.size != 0 {
++            // A blob: read its mapping, assuming rows without padding.
++            self.rutabaga.map_ptr(resource_id).and_then(|base| {
++                if (row * height as usize) as u64 > resource.size {
++                    return Err(rutabaga_gfx::RutabagaError::InvalidResourceId);
++                }
++                // SAFETY: the mapping lives as long as the resource and holds the image.
++                let src = unsafe { std::slice::from_raw_parts(base as *const u8, pixels.len()) };
++                pixels.copy_from_slice(src);
++                Ok(())
++            })
++        } else {
++            let transfer = Transfer3D {
++                x: 0,
++                y: 0,
++                z: 0,
++                w: width,
++                h: height,
++                d: 1,
++                level: 0,
++                stride: row as u32,
++                layer_stride: 0,
++                offset: 0,
++            };
++            self.rutabaga
++                .transfer_read(0, resource_id, transfer, Some(IoSliceMut::new(&mut pixels)))
++        };
++        if let Err(e) = read {
++            log::error!("Failed to read cursor resource {resource_id}: {e}");
++            return Err(ErrUnspec);
++        }
++        let cursor = Cursor {
++            width,
++            height,
++            format: resource.format.map_or(ResourceFormat::BGRA, |f| f) as u32,
++            hot_x: hot.0,
++            hot_y: hot.1,
++            x: pos.0,
++            y: pos.1,
++            reserved: 0,
++            pixels: pixels.as_ptr(),
++        };
++        self.display_backend.set_cursor(scanout_id, Some(&cursor))?;
++        Ok(OkNoData)
++    }
++
++    pub fn move_cursor(&mut self, scanout_id: u32, x: u32, y: u32) -> VirtioGpuResult {
++        if self.display_backend.supports_cursor() {
++            self.display_backend.move_cursor(scanout_id, x, y)?;
++        }
++        Ok(OkNoData)
++    }
++
+     /// If the resource is the scanout resource, flush it to the display.
+     pub fn flush_resource(&mut self, resource_id: u32, rect: Rect) -> VirtioGpuResult {
+         if resource_id == 0 {
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index e82ccf6..dadda51 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -35,6 +35,8 @@ use krun_display::Rect;
+ pub struct Worker {
+     control_evt: EventFd,
+     control_queue: Arc<Mutex<VirtQueue>>,
++    cursor_evt: EventFd,
++    cursor_queue: Arc<Mutex<VirtQueue>>,
+     mem: GuestMemoryMmap,
+     interrupt: InterruptTransport,
+     shm_region: VirtioShmRegion,
+@@ -58,6 +60,7 @@ impl Worker {
+     #[allow(clippy::too_many_arguments)]
+     pub fn new(
+         control_q: DeviceQueue,
++        cursor_q: DeviceQueue,
+         mem: GuestMemoryMmap,
+         interrupt: InterruptTransport,
+         shm_region: VirtioShmRegion,
+@@ -76,10 +79,14 @@ impl Worker {
+         let flags =
+             OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL).unwrap()) & !OFlag::O_NONBLOCK;
+         fcntl(fd, FcntlArg::F_SETFL(flags)).unwrap();
++        // The cursor queue's eventfd is only read once poll says it is readable.
++        let cursor_evt = cursor_q.event.try_clone().unwrap();
+ 
+         Self {
+             control_evt,
+             control_queue: Arc::new(Mutex::new(control_q.queue)),
++            cursor_evt,
++            cursor_queue: Arc::new(Mutex::new(cursor_q.queue)),
+             mem,
+             interrupt,
+             shm_region,
+@@ -127,11 +134,22 @@ impl Worker {
+         let present_fd = virtio_gpu.present_fd();
+ 
+         loop {
+-            let [control, change, presented] = if change_fd.is_some() || present_fd.is_some() {
+-                Self::wait([Some(self.control_evt.as_raw_fd()), change_fd, present_fd])
+-            } else {
+-                [true, false, false]
+-            };
++            let [control, cursor, change, presented] = Self::wait([
++                Some(self.control_evt.as_raw_fd()),
++                Some(self.cursor_evt.as_raw_fd()),
++                change_fd,
++                present_fd,
++            ]);
++            if cursor {
++                if let Err(e) = self.cursor_evt.read() {
++                    error!("Failed to read cursor_evt: {e:?}");
++                }
++                if self.process_queue(&mut virtio_gpu, &self.cursor_queue.clone()) {
++                    if let Err(e) = self.interrupt.try_signal_used_queue() {
++                        error!("Error signaling queue: {e:?}");
++                    }
++                }
++            }
+             if let (true, Some(fd)) = (change, change_fd) {
+                 Self::drain(fd);
+                 if virtio_gpu.refresh_displays() {
+@@ -286,10 +304,15 @@ impl Worker {
+                 }
+             }
+             GpuCommand::ResourceDetachBacking(info) => virtio_gpu.detach_backing(info.resource_id),
+-            // The cursor plane is not shown yet; accept it rather than abort
+-            // the VMM. Guests should draw the cursor themselves until it is.
+-            GpuCommand::UpdateCursor(_info) => Ok(GpuResponse::OkNoData),
+-            GpuCommand::MoveCursor(_info) => Ok(GpuResponse::OkNoData),
++            GpuCommand::UpdateCursor(info) => virtio_gpu.update_cursor(
++                info.pos.scanout_id,
++                info.resource_id,
++                (info.hot_x, info.hot_y),
++                (info.pos.x, info.pos.y),
++            ),
++            GpuCommand::MoveCursor(info) => {
++                virtio_gpu.move_cursor(info.pos.scanout_id, info.pos.x, info.pos.y)
++            }
+             GpuCommand::ResourceAssignUuid(info) => {
+                 let resource_id = info.resource_id;
+                 virtio_gpu.resource_assign_uuid(resource_id)
+diff --git a/src/display/libkrun_display.h b/src/display/libkrun_display.h
+index c418750..8fc2259 100644
+--- a/src/display/libkrun_display.h
++++ b/src/display/libkrun_display.h
+@@ -72,6 +72,13 @@ extern "C" {
+  */
+ #define KRUN_DISPLAY_PRESENT_PENDING 1
+ 
++/**
++ * Indicates that the implementation shows the guest's cursor plane itself, as a cursor of the
++ * host's. Without it the guest's cursor commands are accepted and nothing is shown.
++ * If supported, the implementation must also provide `set_cursor` and `move_cursor`.
++ */
++#define KRUN_DISPLAY_FEATURE_CURSOR 16
++
+ /**
+  * Called to create a display instance.
+  *
+@@ -292,6 +299,42 @@ typedef int (*krun_display_get_present_fd_fn)(void *instance);
+  */
+ typedef int32_t (*krun_display_take_presented_fn)(void *instance, uint32_t *scanouts);
+ 
++/**
++ * A cursor image, as `set_cursor` receives it.
++ *
++ * "pixels"          - "height" rows of "width" pixels, 4 bytes each with no padding, in "format"
++ *                     (KRUN_DISPLAY_FORMAT_*). Valid only during the call.
++ * "hot_x", "hot_y"  - The pixel of the image that marks the position.
++ * "x", "y"          - The position on the scanout, in its pixels.
++ */
++struct krun_display_cursor {
++    uint32_t width;
++    uint32_t height;
++    uint32_t format;
++    uint32_t hot_x;
++    uint32_t hot_y;
++    uint32_t x;
++    uint32_t y;
++    uint32_t reserved;
++    const uint8_t *pixels;
++};
++
++/**
++ * Sets the cursor shown on scanout "scanout_id", or hides it when "cursor" is NULL.
++ *
++ * Returns:
++ *  Zero on success or a negative error code (KRUN_DISPLAY_ERR_*) otherwise.
++ */
++typedef int32_t (*krun_display_set_cursor_fn)(void *instance, uint32_t scanout_id, const struct krun_display_cursor *cursor);
++
++/**
++ * Moves the cursor of scanout "scanout_id" to "x", "y" (its hot spot), in the scanout's pixels.
++ *
++ * Returns:
++ *  Zero on success or a negative error code (KRUN_DISPLAY_ERR_*) otherwise.
++ */
++typedef int32_t (*krun_display_move_cursor_fn)(void *instance, uint32_t scanout_id, uint32_t x, uint32_t y);
++
+ struct krun_display_basic_framebuffer_vtable {
+     krun_display_destroy_fn             destroy; // (optional)
+     krun_display_disable_scanout_fn     disable_scanout; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+@@ -304,6 +347,8 @@ struct krun_display_basic_framebuffer_vtable {
+     krun_display_query_display_fn       query_display; // Required by KRUN_DISPLAY_FEATURE_HOTPLUG
+     krun_display_get_present_fd_fn      get_present_fd; // Required by KRUN_DISPLAY_FEATURE_PRESENT_FENCE
+     krun_display_take_presented_fn      take_presented; // Required by KRUN_DISPLAY_FEATURE_PRESENT_FENCE
++    krun_display_set_cursor_fn          set_cursor; // Required by KRUN_DISPLAY_FEATURE_CURSOR
++    krun_display_move_cursor_fn         move_cursor; // Required by KRUN_DISPLAY_FEATURE_CURSOR
+ };
+ 
+ union krun_display_vtable {
+diff --git a/src/display/src/c_to_rust.rs b/src/display/src/c_to_rust.rs
+index 98e0546..24caa06 100644
+--- a/src/display/src/c_to_rust.rs
++++ b/src/display/src/c_to_rust.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    Blob, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBasicFramebufferVtable,
++    Blob, Cursor, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBasicFramebufferVtable,
+     DisplayFeatures, DisplayMode, DisplayVtable, Rect, ResourceFormat, header,
+ };
+ use log::{error, warn};
+@@ -48,6 +48,7 @@ pub struct DisplayBackendInstance {
+     blob: bool,
+     hotplug: bool,
+     present_fence: bool,
++    cursor: bool,
+ }
+ 
+ // By design the struct is !Send and !Sync to allow for the implementation to safely assume that
+@@ -202,6 +203,28 @@ impl DisplayBackendBasicFramebuffer for DisplayBackendInstance {
+         Ok(scanouts)
+     }
+ 
++    fn supports_cursor(&self) -> bool {
++        self.cursor
++    }
++
++    fn set_cursor(
++        &mut self,
++        scanout_id: u32,
++        cursor: Option<&Cursor>,
++    ) -> Result<(), DisplayBackendError> {
++        into_rust_result! {
++            method_call!{
++                self.set_cursor(scanout_id, cursor.map(|c| c as *const _).unwrap_or(null()))
++            }
++        }
++    }
++
++    fn move_cursor(&mut self, scanout_id: u32, x: u32, y: u32) -> Result<(), DisplayBackendError> {
++        into_rust_result! {
++            method_call!{ self.move_cursor(scanout_id, x, y) }
++        }
++    }
++
+     fn query_display(&mut self, display_id: u32) -> Result<DisplayMode, DisplayBackendError> {
+         let mut mode = DisplayMode {
+             enabled: 0,
+@@ -251,6 +274,8 @@ impl DisplayBackend<'_> {
+                 .contains(DisplayFeatures::HOTPLUG),
+             present_fence: DisplayFeatures::from_bits_retain(self.features)
+                 .contains(DisplayFeatures::PRESENT_FENCE),
++            cursor: DisplayFeatures::from_bits_retain(self.features)
++                .contains(DisplayFeatures::CURSOR),
+         })
+     }
+ 
+@@ -304,6 +329,15 @@ impl DisplayBackend<'_> {
+                     error!("Missing required methods for PRESENT_FENCE");
+                     return false;
+                 }
++            } else if feature.contains(DisplayFeatures::CURSOR) {
++                // SAFETY: as above; CURSOR extends the basic framebuffer vtable.
++                if unsafe {
++                    self.vtable.basic_framebuffer.set_cursor.is_none()
++                        || self.vtable.basic_framebuffer.move_cursor.is_none()
++                } {
++                    error!("Missing required methods for CURSOR");
++                    return false;
++                }
+             } else {
+                 warn!("Unknown display features ({feature:x}) will be ignored")
+             }
+diff --git a/src/display/src/lib.rs b/src/display/src/lib.rs
+index 44386a5..17dcfb9 100644
+--- a/src/display/src/lib.rs
++++ b/src/display/src/lib.rs
+@@ -23,6 +23,7 @@ bitflags! {
+         const BLOB_SCANOUT = header::KRUN_DISPLAY_FEATURE_BLOB_SCANOUT as u64;
+         const HOTPLUG = header::KRUN_DISPLAY_FEATURE_HOTPLUG as u64;
+         const PRESENT_FENCE = header::KRUN_DISPLAY_FEATURE_PRESENT_FENCE as u64;
++        const CURSOR = header::KRUN_DISPLAY_FEATURE_CURSOR as u64;
+     }
+ }
+ 
+@@ -83,3 +84,4 @@ pub type DisplayBasicFramebufferVtable = header::krun_display_basic_framebuffer_
+ pub type Rect = header::krun_rect;
+ pub type Blob = header::krun_display_blob;
+ pub type DisplayMode = header::krun_display_mode;
++pub type Cursor = header::krun_display_cursor;
+diff --git a/src/display/src/rust_to_c.rs b/src/display/src/rust_to_c.rs
+index 5982fd8..57a2e0e 100644
+--- a/src/display/src/rust_to_c.rs
++++ b/src/display/src/rust_to_c.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    Blob, DisplayBackend, DisplayBackendError, DisplayBasicFramebufferVtable, DisplayFeatures,
++    Blob, Cursor, DisplayBackend, DisplayBackendError, DisplayBasicFramebufferVtable, DisplayFeatures,
+     DisplayMode, DisplayVtable, Rect, ResourceFormat,
+ };
+ use log::error;
+@@ -72,6 +72,29 @@ pub trait DisplayBackendBasicFramebuffer {
+     fn take_presented(&mut self) -> Result<u32, DisplayBackendError> {
+         Err(DisplayBackendError::MethodNotSupported)
+     }
++
++    /// Whether `set_cursor` and `move_cursor` are implemented.
++    fn supports_cursor(&self) -> bool {
++        false
++    }
++
++    /// Sets the scanout's cursor, or hides it when `cursor` is `None`.
++    fn set_cursor(
++        &mut self,
++        _scanout_id: u32,
++        _cursor: Option<&Cursor>,
++    ) -> Result<(), DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
++
++    fn move_cursor(
++        &mut self,
++        _scanout_id: u32,
++        _x: u32,
++        _y: u32,
++    ) -> Result<(), DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
+ }
+ 
+ pub trait IntoDisplayBackend<T: Sync> {
+@@ -189,6 +212,8 @@ impl<T: Sync, I: DisplayBackendBasicFramebuffer + DisplayBackendNew<T>> IntoDisp
+                     query_display: None,
+                     get_present_fd: None,
+                     take_presented: None,
++                    set_cursor: None,
++                    move_cursor: None,
+                 },
+             },
+         }
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index 1a3b676..6faf67c 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -1615,9 +1615,9 @@ pub extern "C" fn krun_set_display_backend(
+     vtable: *const c_void,
+     vtable_size: usize,
+ ) -> i32 {
+-    // Callers built before KRUN_DISPLAY_FEATURE_BLOB_SCANOUT, _HOTPLUG and _PRESENT_FENCE pass a
+-    // vtable without their six methods; the missing tail reads as NULL.
+-    const NEWER_METHODS_SIZE: usize = 6 * size_of::<usize>();
++    // Callers built before KRUN_DISPLAY_FEATURE_BLOB_SCANOUT, _HOTPLUG, _PRESENT_FENCE and _CURSOR
++    // pass a vtable without their eight methods; the missing tail reads as NULL.
++    const NEWER_METHODS_SIZE: usize = 8 * size_of::<usize>();
+     if vtable_size < size_of::<DisplayBackend>() - NEWER_METHODS_SIZE {
+         return -libc::EINVAL;
+     }

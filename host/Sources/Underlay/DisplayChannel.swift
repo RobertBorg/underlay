@@ -16,9 +16,13 @@ final class DisplayChannel {
     private var source: DispatchSourceMachReceive?
     private var scanouts: [UInt32: (generation: UInt32, surfaces: [IOSurface])] = [:]
     private var shown: [UInt32: IOSurface] = [:]
+    private var cursors: [UInt32: CGImage] = [:]
     /// Where each scanout is shown, set from the main thread before frames come.
     private let layersLock = NSLock()
     private var layers: [UInt32: (layer: CALayer, pacer: Pacer?)] = [:]
+    /// Called on the main thread when the guest sets a scanout's cursor
+    /// (pixels, with the hot spot) or hides it (nil).
+    var onCursor: ((_ scanout: UInt32, _ cursor: (image: CGImage, hot: CGPoint)?) -> Void)?
     /// Called on the channel's queue for every frame shown.
     var onFrame: ((_ scanout: UInt32, _ generation: UInt32, _ index: UInt32, _ seq: UInt64) -> Void)?
     let trace = FrameTrace()
@@ -52,24 +56,31 @@ final class DisplayChannel {
         source = s
     }
 
-    /// Writes what each scanout shows to `<dir>/scanout-<n>.png`.
+    /// Writes what each scanout shows to `<dir>/scanout-<n>.png`, and the
+    /// guest's cursor over it to `<dir>/cursor-<n>.png`.
     func snapshot(to dir: URL) {
         queue.async { [self] in
             let ctx = CIContext()
             for (scanout, surface) in shown {
                 let image = CIImage(ioSurface: surface)
                 guard let cg = ctx.createCGImage(image, from: image.extent) else { continue }
-                let url = dir.appendingPathComponent("scanout-\(scanout).png")
-                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { continue }
-                CGImageDestinationAddImage(dest, cg, nil)
-                CGImageDestinationFinalize(dest)
-                NSLog("display channel: wrote %@", url.path)
+                write(cg, to: dir.appendingPathComponent("scanout-\(scanout).png"))
+            }
+            for (scanout, cursor) in cursors {
+                write(cursor, to: dir.appendingPathComponent("cursor-\(scanout).png"))
             }
         }
     }
 
+    private func write(_ image: CGImage, to url: URL) {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+        NSLog("display channel: wrote %@", url.path)
+    }
+
     private func drain() {
-        let size = 1024
+        let size = 24 + 20 + Proto.cursorMax * Proto.cursorMax * 4 + 64
         let buf = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
         defer { buf.deallocate() }
         while true {
@@ -130,12 +141,29 @@ final class DisplayChannel {
             let scanout = u32(buf, 24)
             scanouts[scanout] = nil
             shown[scanout] = nil
+            cursors[scanout] = nil
             if let (layer, _) = layer(scanout) {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 layer.contents = nil
                 CATransaction.commit()
             }
+        case Proto.cursor:
+            let scanout = u32(buf, 24), width = Int(u32(buf, 28)), height = Int(u32(buf, 32))
+            let hot = CGPoint(x: Int(u32(buf, 36)), y: Int(u32(buf, 40)))
+            var cursor: (image: CGImage, hot: CGPoint)?
+            if width > 0, height > 0, width <= Proto.cursorMax, height <= Proto.cursorMax,
+               let data = CFDataCreate(nil, buf.advanced(by: 44).assumingMemoryBound(to: UInt8.self), width * height * 4),
+               let provider = CGDataProvider(data: data),
+               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                   bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                       | CGBitmapInfo.byteOrder32Little.rawValue),
+                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
+                cursor = (image, hot)
+            }
+            cursors[scanout] = cursor?.image
+            DispatchQueue.main.async { [weak self] in self?.onCursor?(scanout, cursor) }
         default:
             NSLog("display channel: unknown message %d", h.msgh_id)
             mach_msg_destroy(UnsafeMutablePointer(mutating: buf.assumingMemoryBound(to: mach_msg_header_t.self)))

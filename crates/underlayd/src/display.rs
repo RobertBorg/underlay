@@ -390,6 +390,34 @@ impl Display {
         Ok(())
     }
 
+    fn set_cursor(&mut self, id: u32, cursor: Option<&krun::krun_display_cursor>) -> Result<(), i32> {
+        let Some(sink) = &self.sink else { return Ok(()) };
+        let image = match cursor {
+            None => None,
+            Some(c) => {
+                let len = c.width as usize * c.height as usize * 4;
+                // SAFETY: libkrun passes `height` rows of `width` 4-byte pixels.
+                let mut pixels = unsafe { std::slice::from_raw_parts(c.pixels, len) }.to_vec();
+                match c.format {
+                    krun::DISPLAY_FORMAT_B8G8R8A8_UNORM => {}
+                    krun::DISPLAY_FORMAT_B8G8R8X8_UNORM => {
+                        pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 0xff)
+                    }
+                    f => {
+                        log::warn!("cursor in format {f} is not shown");
+                        return Err(krun::DISPLAY_ERR_INVALID_PARAM);
+                    }
+                }
+                Some((c.width, c.height, c.hot_x, c.hot_y, pixels))
+            }
+        };
+        let image = image.as_ref().map(|(w, h, x, y, p)| (*w, *h, *x, *y, p.as_slice()));
+        if let Err(e) = sink.cursor(id, image) {
+            log::warn!("{e:#}");
+        }
+        Ok(())
+    }
+
     fn blob_texture(&mut self, b: &krun_display_blob) -> Result<Texture, i32> {
         let format = guest_format(b.format).ok_or(krun::DISPLAY_ERR_INVALID_PARAM)?;
         if let Some(t) = self.blobs.get(&b.resource_id)
@@ -463,6 +491,7 @@ impl Display {
             features: krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER
                 | krun::DISPLAY_FEATURE_BLOB_SCANOUT
                 | krun::DISPLAY_FEATURE_HOTPLUG
+                | krun::DISPLAY_FEATURE_CURSOR
                 | if self.presents.is_some() {
                     krun::DISPLAY_FEATURE_PRESENT_FENCE
                 } else {
@@ -482,6 +511,8 @@ impl Display {
                 query_display: Some(query_display),
                 get_present_fd: Some(get_present_fd),
                 take_presented: Some(take_presented),
+                set_cursor: Some(set_cursor),
+                move_cursor: Some(move_cursor),
             },
         }
     }
@@ -585,5 +616,16 @@ unsafe extern "C" fn take_presented(instance: *mut c_void, scanouts: *mut u32) -
     let shown = unsafe { display(instance) }.presents.map_or(0, |p| p.take());
     // SAFETY: libkrun passes a valid out pointer.
     unsafe { *scanouts = shown };
+    0
+}
+
+unsafe extern "C" fn set_cursor(instance: *mut c_void, id: u32, cursor: *const krun::krun_display_cursor) -> i32 {
+    // SAFETY: libkrun passes NULL or a cursor valid for the call.
+    status(unsafe { display(instance) }.set_cursor(id, unsafe { cursor.as_ref() }))
+}
+
+/// The host's pointer is the guest's: the app shows the cursor where the
+/// mouse is, so the guest's moves need no forwarding.
+unsafe extern "C" fn move_cursor(_instance: *mut c_void, _id: u32, _x: u32, _y: u32) -> i32 {
     0
 }

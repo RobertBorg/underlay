@@ -20,6 +20,13 @@
 //!   reached `underlayd`, on the `CLOCK_UPTIME_RAW` clock (the clock of
 //!   `mach_absolute_time` and Core Animation, in nanoseconds).
 //! - `DISABLED`: `u32 scanout`. The guest turned the scanout off.
+//! - `CURSOR`: `u32 scanout, u32 width, u32 height, u32 hot_x, u32 hot_y`,
+//!   then [`CURSOR_MAX`]² pixels of 4 bytes, of which the first `height`
+//!   rows of `width` pixels (no padding) are the image: BGRA, alpha
+//!   premultiplied, in the scanout's pixels. `width` 0 hides the cursor.
+//!   The app shows it as the host's cursor over that scanout; where the
+//!   guest moves it is not sent, since the pointer the guest follows is the
+//!   host's own.
 
 /// IOSurfaces per scanout.
 pub const RING: usize = 3;
@@ -27,3 +34,7 @@ pub const RING: usize = 3;
 pub const SURFACES: i32 = 0x5501;
 pub const FRAME: i32 = 0x5502;
 pub const DISABLED: i32 = 0x5503;
+pub const CURSOR: i32 = 0x5504;
+
+/// The largest cursor side, in pixels; larger images are cropped.
+pub const CURSOR_MAX: usize = 64;

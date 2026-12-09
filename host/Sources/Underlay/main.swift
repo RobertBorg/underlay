@@ -78,6 +78,9 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self else { return }
             framesLock.lock(); frames += 1; framesLock.unlock()
         }
+        display.onCursor = { [weak self] scanout, cursor in
+            self?.windows[Int(scanout)]?.view.setCursor(cursor)
+        }
         display.start()
         boot()
 
@@ -252,6 +255,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// The guest reset itself: start it again in the same windows.
     func reboot() {
         NSLog("Underlay: the guest rebooted")
+        windows.values.forEach { $0.view.setCursor(nil) }
         if network?.isRunning == true { network?.terminate() }
         network = nil
         boot()

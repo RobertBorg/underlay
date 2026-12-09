@@ -20,6 +20,7 @@ pub const DISPLAY_FEATURE_BASIC_FRAMEBUFFER: u64 = 1;
 pub const DISPLAY_FEATURE_BLOB_SCANOUT: u64 = 2;
 pub const DISPLAY_FEATURE_HOTPLUG: u64 = 4;
 pub const DISPLAY_FEATURE_PRESENT_FENCE: u64 = 8;
+pub const DISPLAY_FEATURE_CURSOR: u64 = 16;
 pub const DISPLAY_PRESENT_PENDING: i32 = 1;
 
 pub const DISPLAY_ERR_INTERNAL: i32 = -1;
@@ -45,6 +46,20 @@ pub struct krun_rect {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct krun_display_cursor {
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    pub x: u32,
+    pub y: u32,
+    pub reserved: u32,
+    pub pixels: *const u8,
 }
 
 #[repr(C)]
@@ -86,6 +101,8 @@ pub struct krun_display_vtable {
     pub query_display: Option<unsafe extern "C" fn(*mut c_void, u32, *mut krun_display_mode) -> i32>,
     pub get_present_fd: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     pub take_presented: Option<unsafe extern "C" fn(*mut c_void, *mut u32) -> i32>,
+    pub set_cursor: Option<unsafe extern "C" fn(*mut c_void, u32, *const krun_display_cursor) -> i32>,
+    pub move_cursor: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> i32>,
 }
 
 #[repr(C)]

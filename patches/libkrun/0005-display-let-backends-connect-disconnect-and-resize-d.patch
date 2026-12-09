@@ -1,7 +1,7 @@
-From 81ce69398b1a12126dc6163a79d6bd70004e3f10 Mon Sep 17 00:00:00 2001
+From cc6285f22833b1fac2b29144913a2da99d7dac94 Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 10:32:10 +0100
-Subject: [PATCH 5/7] display: let backends connect, disconnect and resize
+Subject: [PATCH 5/8] display: let backends connect, disconnect and resize
  displays at run time
 
 Every display added with krun_add_display was reported to the guest as
@@ -112,7 +112,7 @@ index 5bc6b17..076f8f4 100644
          }
      }
 diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
-index 948e21f..7832980 100644
+index d60b588..42f9557 100644
 --- a/src/devices/src/virtio/gpu/virtio_gpu.rs
 +++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
 @@ -45,7 +45,7 @@ use utils::worker_message::WorkerMessage;
