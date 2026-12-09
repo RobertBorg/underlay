@@ -1,0 +1,516 @@
+From 81ce69398b1a12126dc6163a79d6bd70004e3f10 Mon Sep 17 00:00:00 2001
+From: seg6 <hi@seg6.space>
+Date: Wed, 9 Dec 2026 10:32:10 +0100
+Subject: [PATCH 5/5] display: let backends connect, disconnect and resize
+ displays at run time
+
+Every display added with krun_add_display was reported to the guest as
+connected, at its first mode, for the life of the VM. A Mac's displays
+come and go: the lid closes, a monitor is plugged in.
+
+Add KRUN_DISPLAY_FEATURE_HOTPLUG with two methods. get_change_fd gives
+a descriptor that becomes readable when displays change; query_display
+reports one display's state (connected, mode, refresh rate, physical
+size). The GPU worker now polls that descriptor beside the control
+queue, asks for every display's state when it fires (and once before
+the guest first looks), and on any change sets VIRTIO_GPU_EVENT_DISPLAY
+and raises a config interrupt. The guest then re-reads the display info
+and EDIDs as the virtio spec describes; events_clear writes are now
+honoured instead of logged.
+
+krun_set_display_backend still accepts vtables from callers built
+without the new methods.
+---
+ src/devices/src/virtio/gpu/device.rs     | 14 +++++-
+ src/devices/src/virtio/gpu/display.rs    |  2 +
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 43 ++++++++++++++++-
+ src/devices/src/virtio/gpu/worker.rs     | 61 ++++++++++++++++++++++++
+ src/display/libkrun_display.h            | 47 ++++++++++++++++++
+ src/display/src/c_to_rust.rs             | 45 ++++++++++++++++-
+ src/display/src/lib.rs                   |  2 +
+ src/display/src/rust_to_c.rs             | 13 ++++-
+ src/libkrun/src/lib.rs                   |  8 ++--
+ 9 files changed, 226 insertions(+), 9 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/device.rs b/src/devices/src/virtio/gpu/device.rs
+index cb60391..2017e35 100644
+--- a/src/devices/src/virtio/gpu/device.rs
++++ b/src/devices/src/virtio/gpu/device.rs
+@@ -1,5 +1,7 @@
+ use std::io::Write;
+ use std::os::fd::RawFd;
++use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::Arc;
+ 
+ #[cfg(target_os = "macos")]
+ use crossbeam_channel::Sender;
+@@ -45,6 +47,8 @@ pub struct Gpu {
+     displays: Box<[DisplayInfo]>,
+     display_backend: DisplayBackend<'static>,
+     blob_alignment: u32,
++    /// VIRTIO_GPU_EVENT_* the guest has not cleared yet; the worker sets them.
++    events: Arc<AtomicU32>,
+ }
+ 
+ impl Gpu {
+@@ -70,6 +74,7 @@ impl Gpu {
+             // Blobs are mapped into the guest in host pages, which can be
+             // larger than the guest's (16 KiB on Apple silicon).
+             blob_alignment: unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u32,
++            events: Arc::new(AtomicU32::new(0)),
+         })
+     }
+ 
+@@ -169,7 +174,7 @@ impl VirtioDevice for Gpu {
+ 
+     fn read_config(&self, offset: u64, mut data: &mut [u8]) {
+         let config = virtio_gpu_config {
+-            events_read: 0,
++            events_read: self.events.load(Ordering::Acquire),
+             events_clear: 0,
+             num_scanouts: self.displays.len() as u32,
+             num_capsets: 5,
+@@ -190,6 +195,12 @@ impl VirtioDevice for Gpu {
+     }
+ 
+     fn write_config(&mut self, offset: u64, data: &[u8]) {
++        // events_clear, the second field.
++        if offset == 4 && data.len() == 4 {
++            let clear = u32::from_le_bytes(data.try_into().unwrap());
++            self.events.fetch_and(!clear, Ordering::AcqRel);
++            return;
++        }
+         warn!(
+             "gpu: guest driver attempted to write device config (offset={:x}, len={:x})",
+             offset,
+@@ -229,6 +240,7 @@ impl VirtioDevice for Gpu {
+             self.export_table.take(),
+             self.displays.clone(),
+             self.display_backend,
++            self.events.clone(),
+         );
+         worker.run();
+ 
+diff --git a/src/devices/src/virtio/gpu/display.rs b/src/devices/src/virtio/gpu/display.rs
+index 5bc6b17..076f8f4 100644
+--- a/src/devices/src/virtio/gpu/display.rs
++++ b/src/devices/src/virtio/gpu/display.rs
+@@ -8,6 +8,7 @@ use virtio_bindings::virtio_gpu::VIRTIO_GPU_MAX_SCANOUTS;
+ pub struct DisplayInfo {
+     pub width: u32,
+     pub height: u32,
++    pub enabled: bool,
+     pub edid: DisplayInfoEdid,
+ }
+ 
+@@ -55,6 +56,7 @@ impl DisplayInfo {
+         Self {
+             width,
+             height,
++            enabled: true,
+             edid: DisplayInfoEdid::Generated(EdidParams::default()),
+         }
+     }
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 948e21f..7832980 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -45,7 +45,7 @@ use utils::worker_message::WorkerMessage;
+ use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
+ 
+ use super::{GpuError, Result};
+-use crate::virtio::display::DisplayInfo;
++use crate::virtio::display::{DisplayInfo, DisplayInfoEdid, PhysicalSize};
+ use crate::virtio::fs::ExportTable;
+ use crate::virtio::gpu::protocol::VIRTIO_GPU_FLAG_INFO_RING_IDX;
+ use crate::virtio::{InterruptTransport, VirtioShmRegion};
+@@ -756,12 +756,51 @@ impl VirtioGpu {
+         let display_info = self
+             .displays
+             .iter()
+-            .map(|d| (d.width, d.height, true))
++            .map(|d| (d.width, d.height, d.enabled))
+             .collect();
+ 
+         Ok(OkDisplayInfo(display_info))
+     }
+ 
++    /// The display backend's change fd, if it supports hotplug.
++    pub fn change_fd(&mut self) -> Option<RawFd> {
++        self.display_backend.change_fd()
++    }
++
++    /// Asks the display backend for every display's state. True if any changed.
++    pub fn refresh_displays(&mut self) -> bool {
++        let mut changed = false;
++        for (id, d) in self.displays.iter_mut().enumerate() {
++            let mode = match self.display_backend.query_display(id as u32) {
++                Ok(m) => m,
++                Err(e) => {
++                    log::warn!("Failed to query display {id}: {e}");
++                    continue;
++                }
++            };
++            let enabled = mode.enabled != 0;
++            changed |= enabled != d.enabled;
++            d.enabled = enabled;
++            if enabled && mode.width > 0 && mode.height > 0 {
++                changed |= (mode.width, mode.height) != (d.width, d.height);
++                d.width = mode.width;
++                d.height = mode.height;
++            }
++            if let DisplayInfoEdid::Generated(params) = &mut d.edid {
++                if mode.refresh_rate > 0 && mode.refresh_rate != params.refresh_rate {
++                    changed = true;
++                    params.refresh_rate = mode.refresh_rate;
++                }
++                if mode.width_mm > 0 && mode.height_mm > 0 {
++                    params.physical_size =
++                        PhysicalSize::DimensionsMillimeters(mode.width_mm, mode.height_mm);
++                }
++            }
++            log::debug!("display {id}: enabled {enabled}, {}x{}", d.width, d.height);
++        }
++        changed
++    }
++
+     pub fn get_edid(&self, scanout_id: u32) -> VirtioGpuResult {
+         let display = self
+             .displays
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index 0e17c46..4c091dc 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -1,5 +1,6 @@
+ use std::io::Read;
+ use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
++use std::sync::atomic::{AtomicU32, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::thread;
+ 
+@@ -43,8 +44,12 @@ pub struct Worker {
+     export_table: Option<ExportTable>,
+     displays: Box<[DisplayInfo]>,
+     display_backend: DisplayBackend<'static>,
++    events: Arc<AtomicU32>,
+ }
+ 
++/// VIRTIO_GPU_EVENT_DISPLAY: the guest should ask for the displays again.
++const EVENT_DISPLAY: u32 = 1;
++
+ impl Worker {
+     #[allow(clippy::too_many_arguments)]
+     pub fn new(
+@@ -58,6 +63,7 @@ impl Worker {
+         export_table: Option<ExportTable>,
+         displays: Box<[DisplayInfo]>,
+         display_backend: DisplayBackend<'static>,
++        events: Arc<AtomicU32>,
+     ) -> Self {
+         // Clone the eventfd so we have our own file description, then set it to blocking mode.
+         let control_evt = control_q.event.try_clone().unwrap();
+@@ -80,6 +86,7 @@ impl Worker {
+             export_table,
+             displays,
+             display_backend,
++            events,
+         }
+     }
+ 
+@@ -104,7 +111,31 @@ impl Worker {
+             self.display_backend,
+         );
+ 
++        // With hotplug, the backend says which displays are connected before the guest first
++        // asks, and wakes us whenever that changes.
++        let change_fd = virtio_gpu.change_fd();
++        if change_fd.is_some() {
++            virtio_gpu.refresh_displays();
++        }
++
+         loop {
++            if let Some(fd) = change_fd {
++                let (control, change) = Self::wait(self.control_evt.as_raw_fd(), fd);
++                if change {
++                    let mut buf = [0u8; 64];
++                    // SAFETY: reads into a local buffer; poll says there is data.
++                    unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
++                    if virtio_gpu.refresh_displays() {
++                        self.events.fetch_or(EVENT_DISPLAY, Ordering::AcqRel);
++                        if let Err(e) = self.interrupt.try_signal_config_change() {
++                            error!("Error signaling a display change: {e:?}");
++                        }
++                    }
++                }
++                if !control {
++                    continue;
++                }
++            }
+             if let Err(e) = self.control_evt.read() {
+                 error!("Failed to read control_evt: {e:?}");
+                 continue;
+@@ -117,6 +148,36 @@ impl Worker {
+         }
+     }
+ 
++    /// Waits until the control queue or the display change fd is readable.
++    fn wait(control: RawFd, change: RawFd) -> (bool, bool) {
++        let mut fds = [
++            libc::pollfd {
++                fd: control,
++                events: libc::POLLIN,
++                revents: 0,
++            },
++            libc::pollfd {
++                fd: change,
++                events: libc::POLLIN,
++                revents: 0,
++            },
++        ];
++        let ready =
++            |f: &libc::pollfd| f.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
++        loop {
++            // SAFETY: two valid pollfds.
++            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
++            if n > 0 {
++                return (ready(&fds[0]), ready(&fds[1]));
++            }
++            let e = std::io::Error::last_os_error();
++            if e.kind() != std::io::ErrorKind::Interrupted {
++                error!("poll on the GPU queues failed: {e}");
++                return (true, false);
++            }
++        }
++    }
++
+     fn process_gpu_command(
+         &mut self,
+         virtio_gpu: &mut VirtioGpu,
+diff --git a/src/display/libkrun_display.h b/src/display/libkrun_display.h
+index fe16116..794cb5d 100644
+--- a/src/display/libkrun_display.h
++++ b/src/display/libkrun_display.h
+@@ -47,6 +47,15 @@ extern "C" {
+  */
+ #define KRUN_DISPLAY_FEATURE_BLOB_SCANOUT 2
+ 
++/**
++ * Indicates support for displays that come and go, or change mode, while the guest runs.
++ * If supported, the implementation must also provide `get_change_fd` and `query_display`.
++ * Every display added with `krun_add_display` is a scanout the guest can use; `query_display`
++ * says which of them are connected, and at what mode, and is asked again whenever the change fd
++ * becomes readable.
++ */
++#define KRUN_DISPLAY_FEATURE_HOTPLUG 4
++
+ /**
+  * Called to create a display instance.
+  *
+@@ -212,6 +221,42 @@ typedef int32_t (*krun_display_present_blob_fn)(void *instance, uint32_t scanout
+  */
+ typedef int32_t (*krun_display_release_blob_fn)(void *instance, uint32_t resource_id);
+ 
++/**
++ * The state of one display, as `query_display` reports it.
++ *
++ * "enabled"            - Non-zero when the display is connected.
++ * "width", "height"    - Its mode, in pixels. Ignored when not enabled.
++ * "refresh_rate"       - In Hz; zero keeps the current one.
++ * "width_mm", "height_mm" - Physical size; zero keeps the current one.
++ */
++struct krun_display_mode {
++    uint32_t enabled;
++    uint32_t width;
++    uint32_t height;
++    uint32_t refresh_rate;
++    uint16_t width_mm;
++    uint16_t height_mm;
++    uint32_t reserved;
++};
++
++/**
++ * Returns a file descriptor that becomes readable when displays change. libkrun reads and
++ * discards whatever is in it, then calls `query_display` for every display. Called once, after
++ * `create`; the descriptor stays owned by the implementation.
++ *
++ * Returns:
++ *  The file descriptor, or a negative error code (KRUN_DISPLAY_ERR_*).
++ */
++typedef int (*krun_display_get_change_fd_fn)(void *instance);
++
++/**
++ * Reports the current state of display "display_id" in "mode".
++ *
++ * Returns:
++ *  Zero on success or a negative error code (KRUN_DISPLAY_ERR_*) otherwise.
++ */
++typedef int32_t (*krun_display_query_display_fn)(void *instance, uint32_t display_id, struct krun_display_mode *mode);
++
+ struct krun_display_basic_framebuffer_vtable {
+     krun_display_destroy_fn             destroy; // (optional)
+     krun_display_disable_scanout_fn     disable_scanout; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+@@ -220,6 +265,8 @@ struct krun_display_basic_framebuffer_vtable {
+     krun_display_present_frame_fn       present_frame; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+     krun_display_present_blob_fn        present_blob; // Required by KRUN_DISPLAY_FEATURE_BLOB_SCANOUT
+     krun_display_release_blob_fn        release_blob; // Required by KRUN_DISPLAY_FEATURE_BLOB_SCANOUT
++    krun_display_get_change_fd_fn       get_change_fd; // Required by KRUN_DISPLAY_FEATURE_HOTPLUG
++    krun_display_query_display_fn       query_display; // Required by KRUN_DISPLAY_FEATURE_HOTPLUG
+ };
+ 
+ union krun_display_vtable {
+diff --git a/src/display/src/c_to_rust.rs b/src/display/src/c_to_rust.rs
+index 37f3cba..4a5c7d3 100644
+--- a/src/display/src/c_to_rust.rs
++++ b/src/display/src/c_to_rust.rs
+@@ -1,6 +1,6 @@
+ use crate::{
+     Blob, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBasicFramebufferVtable,
+-    DisplayFeatures, DisplayVtable, Rect, ResourceFormat, header,
++    DisplayFeatures, DisplayMode, DisplayVtable, Rect, ResourceFormat, header,
+ };
+ use log::{error, warn};
+ use static_assertions::assert_not_impl_any;
+@@ -46,6 +46,7 @@ pub struct DisplayBackendInstance {
+     instance: *mut c_void,
+     vtable: DisplayBasicFramebufferVtable,
+     blob: bool,
++    hotplug: bool,
+ }
+ 
+ // By design the struct is !Send and !Sync to allow for the implementation to safely assume that
+@@ -154,6 +155,37 @@ impl DisplayBackendBasicFramebuffer for DisplayBackendInstance {
+             method_call!{ self.release_blob(resource_id) }
+         }
+     }
++
++    fn change_fd(&mut self) -> Option<std::os::fd::RawFd> {
++        if !self.hotplug {
++            return None;
++        }
++        let get = self.vtable.get_change_fd?;
++        // SAFETY: the backend declared HOTPLUG, so the method is implemented for this instance.
++        match unsafe { get(self.instance) } {
++            fd if fd >= 0 => Some(fd),
++            e => {
++                error!("get_change_fd failed: {e}");
++                None
++            }
++        }
++    }
++
++    fn query_display(&mut self, display_id: u32) -> Result<DisplayMode, DisplayBackendError> {
++        let mut mode = DisplayMode {
++            enabled: 0,
++            width: 0,
++            height: 0,
++            refresh_rate: 0,
++            width_mm: 0,
++            height_mm: 0,
++            reserved: 0,
++        };
++        into_rust_result! {
++            method_call!{ self.query_display(display_id, &raw mut mode) }
++        }?;
++        Ok(mode)
++    }
+ }
+ 
+ #[derive(Copy, Clone)]
+@@ -184,6 +216,8 @@ impl DisplayBackend<'_> {
+             vtable: unsafe { self.vtable.basic_framebuffer },
+             blob: DisplayFeatures::from_bits_retain(self.features)
+                 .contains(DisplayFeatures::BLOB_SCANOUT),
++            hotplug: DisplayFeatures::from_bits_retain(self.features)
++                .contains(DisplayFeatures::HOTPLUG),
+         })
+     }
+ 
+@@ -218,6 +252,15 @@ impl DisplayBackend<'_> {
+                     error!("Missing required methods for BLOB_SCANOUT");
+                     return false;
+                 }
++            } else if feature.contains(DisplayFeatures::HOTPLUG) {
++                // SAFETY: as above; HOTPLUG extends the basic framebuffer vtable.
++                if unsafe {
++                    self.vtable.basic_framebuffer.get_change_fd.is_none()
++                        || self.vtable.basic_framebuffer.query_display.is_none()
++                } {
++                    error!("Missing required methods for HOTPLUG");
++                    return false;
++                }
+             } else {
+                 warn!("Unknown display features ({feature:x}) will be ignored")
+             }
+diff --git a/src/display/src/lib.rs b/src/display/src/lib.rs
+index 85f9283..0008cfc 100644
+--- a/src/display/src/lib.rs
++++ b/src/display/src/lib.rs
+@@ -21,6 +21,7 @@ bitflags! {
+     pub struct DisplayFeatures: u64 {
+         const BASIC_FRAMEBUFFER = header::KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER as u64;
+         const BLOB_SCANOUT = header::KRUN_DISPLAY_FEATURE_BLOB_SCANOUT as u64;
++        const HOTPLUG = header::KRUN_DISPLAY_FEATURE_HOTPLUG as u64;
+     }
+ }
+ 
+@@ -80,3 +81,4 @@ pub type DisplayVtable = header::krun_display_vtable;
+ pub type DisplayBasicFramebufferVtable = header::krun_display_basic_framebuffer_vtable;
+ pub type Rect = header::krun_rect;
+ pub type Blob = header::krun_display_blob;
++pub type DisplayMode = header::krun_display_mode;
+diff --git a/src/display/src/rust_to_c.rs b/src/display/src/rust_to_c.rs
+index af40e25..94e94d9 100644
+--- a/src/display/src/rust_to_c.rs
++++ b/src/display/src/rust_to_c.rs
+@@ -1,6 +1,6 @@
+ use crate::{
+     Blob, DisplayBackend, DisplayBackendError, DisplayBasicFramebufferVtable, DisplayFeatures,
+-    DisplayVtable, Rect, ResourceFormat,
++    DisplayMode, DisplayVtable, Rect, ResourceFormat,
+ };
+ use log::error;
+ use std::ffi::c_void;
+@@ -51,6 +51,15 @@ pub trait DisplayBackendBasicFramebuffer {
+     fn release_blob(&mut self, _resource_id: u32) -> Result<(), DisplayBackendError> {
+         Err(DisplayBackendError::MethodNotSupported)
+     }
++
++    /// The descriptor that becomes readable when displays change, if hotplug is implemented.
++    fn change_fd(&mut self) -> Option<std::os::fd::RawFd> {
++        None
++    }
++
++    fn query_display(&mut self, _display_id: u32) -> Result<DisplayMode, DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
+ }
+ 
+ pub trait IntoDisplayBackend<T: Sync> {
+@@ -164,6 +173,8 @@ impl<T: Sync, I: DisplayBackendBasicFramebuffer + DisplayBackendNew<T>> IntoDisp
+                     disable_scanout: Some(disable_scanout_fb::<I>),
+                     present_blob: None,
+                     release_blob: None,
++                    get_change_fd: None,
++                    query_display: None,
+                 },
+             },
+         }
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index dff0399..3d04279 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -1615,10 +1615,10 @@ pub extern "C" fn krun_set_display_backend(
+     vtable: *const c_void,
+     vtable_size: usize,
+ ) -> i32 {
+-    // Callers built before KRUN_DISPLAY_FEATURE_BLOB_SCANOUT pass a vtable without its two
+-    // methods; the missing tail reads as NULL.
+-    const BLOB_METHODS_SIZE: usize = 2 * size_of::<usize>();
+-    if vtable_size < size_of::<DisplayBackend>() - BLOB_METHODS_SIZE {
++    // Callers built before KRUN_DISPLAY_FEATURE_BLOB_SCANOUT and _HOTPLUG pass a vtable without
++    // their four methods; the missing tail reads as NULL.
++    const NEWER_METHODS_SIZE: usize = 4 * size_of::<usize>();
++    if vtable_size < size_of::<DisplayBackend>() - NEWER_METHODS_SIZE {
+         return -libc::EINVAL;
+     }
+ 

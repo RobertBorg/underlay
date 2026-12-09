@@ -1,7 +1,7 @@
 From bbbb9dbacf533944128b307b1898af6f0da45300 Mon Sep 17 00:00:00 2001
 From: seg6 <hi@seg6.space>
 Date: Wed, 9 Dec 2026 09:50:56 +0100
-Subject: [PATCH 3/4] virtio/gpu: handle SET_SCANOUT_BLOB
+Subject: [PATCH 3/5] virtio/gpu: handle SET_SCANOUT_BLOB
 
 Compositors scan out blob resources, and the command panicked. Validate
 the format, stride and size against the resource, enable the scanout, and
