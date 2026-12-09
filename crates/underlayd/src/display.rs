@@ -290,10 +290,10 @@ impl Display {
     }
 
     fn disable(&mut self, id: u32) -> Result<(), i32> {
-        let slot = self
-            .scanouts
-            .get_mut(id as usize)
-            .ok_or(krun::DISPLAY_ERR_INVALID_SCANOUT_ID)?;
+        // The guest disables scanouts it has not configured yet, at boot.
+        let Some(slot) = self.scanouts.get_mut(id as usize) else {
+            return Ok(());
+        };
         if slot.take().is_some() {
             if let Some(sink) = &self.sink
                 && let Err(e) = sink.disabled(id)
