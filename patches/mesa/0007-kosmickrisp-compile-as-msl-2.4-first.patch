@@ -1,0 +1,36 @@
+Base: mesa-26.3.1 (fec8830) + 0006
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -101,7 +101,28 @@
+ 
+       NSError *error;
+       id<MTLLibrary> lib = nil;
+-      if (msl_version > MTL_LANGUAGE_VERSION_4_0) {
++      /* The compiler's time over a source is mostly the language version's:
++       * one that names a texture type takes 40 ms as MSL 3.2 or later and
++       * 12 ms as 2.4, whatever its size, and nearly every source compiles
++       * as 2.4 (one that does not fails in 4 ms and is compiled again
++       * below). The older language may not know the pragma that keeps a
++       * block's arithmetic exact, so the whole source is compiled exact
++       * there. MESA_KK_MSL_FIRST names another version to try first
++       * (0x30000 for 3.0), or 0 for none. */
++      static long first = -1;
++      if (first < 0) {
++         const char *env = getenv("MESA_KK_MSL_FIRST");
++         first = env ? strtol(env, NULL, 0) : 0x20004;
++      }
++      if (first > 0 && first < (long)msl_version) {
++         opts.languageVersion = (MTLLanguageVersion)first;
++         opts.mathMode = MTLMathModeSafe;
++         desc.options = opts;
++         lib = [comp newLibraryWithDescriptor:desc error:&error];
++         if (lib == nil)
++            opts.mathMode = (MTLMathMode)math_mode;
++      }
++      if (lib == nil && msl_version > MTL_LANGUAGE_VERSION_4_0) {
+          opts.languageVersion = (MTLLanguageVersion)MTL_LANGUAGE_VERSION_4_0;
+          desc.options = opts;
+          lib = [comp newLibraryWithDescriptor:desc error:&error];

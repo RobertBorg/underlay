@@ -1,0 +1,161 @@
+Base: mesa-26.3.1 (fec8830) + 0008
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <objc/runtime.h>
+ #include "mtl_compiler.h"
+ #include "mtl_format.h"
+ 
+@@ -40,28 +41,22 @@
+    }
+ }
+ 
++/* MESA_KK_SHADER_LOG names a directory that gets every source compiled, as
++ * HASH-VERSION-MATHMODE-FPFUNCTIONS.metal, and every render pipeline made
++ * of them, as HASH.pipeline: the two libraries by those names with their
++ * entry points, and the state the pipeline was compiled for. Whoever hosts
++ * the driver can compile them all again before they are asked for, which
++ * leaves Metal's cache holding them. */
++static char library_name_key;
++
+ static void
+-log_library_source(const char *src, MTLCompileOptions *opts)
++log_file(const char *dir, const char *name, const char *text, size_t len)
+ {
+-   const char *dir = getenv("MESA_KK_SHADER_LOG");
+-   if (!dir || !*dir)
++   char path[PATH_MAX];
++   if (snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path))
+       return;
+-
+-   size_t len = strlen(src);
+-   unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+-   CC_SHA256(src, (CC_LONG)len, digest);
+-
+-   char name[PATH_MAX];
+-   int n = snprintf(name, sizeof(name), "%s/", dir);
+-   for (unsigned i = 0; i < 16 && n > 0 && n < (int)sizeof(name); i++)
+-      n += snprintf(name + n, sizeof(name) - n, "%02x", digest[i]);
+-   if (n <= 0 || n >= (int)sizeof(name))
++   if (access(path, F_OK) == 0)
+       return;
+-   snprintf(name + n, sizeof(name) - n, "-%lx-%ld-%ld.metal",
+-            (unsigned long)opts.languageVersion, (long)opts.mathMode,
+-            (long)opts.mathFloatingPointFunctions);
+-   if (access(name, F_OK) == 0)
+-      return;
+ 
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s/.shader.XXXXXX", dir) >= (int)sizeof(tmp))
+@@ -71,16 +66,85 @@
+       return;
+    size_t done = 0;
+    while (done < len) {
+-      ssize_t w = write(fd, src + done, len - done);
++      ssize_t w = write(fd, text + done, len - done);
+       if (w <= 0)
+          break;
+       done += w;
+    }
+    close(fd);
+-   if (done != len || rename(tmp, name) != 0)
++   if (done != len || rename(tmp, path) != 0)
+       unlink(tmp);
++}
++
++static int
++hash_name(char *name, size_t size, const char *text, size_t len)
++{
++   unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++   CC_SHA256(text, (CC_LONG)len, digest);
++   int n = 0;
++   for (unsigned i = 0; i < 16 && n < (int)size; i++)
++      n += snprintf(name + n, size - n, "%02x", digest[i]);
++   return n;
++}
++
++static void
++log_library_source(id<MTLLibrary> lib, const char *src, MTLCompileOptions *opts)
++{
++   const char *dir = getenv("MESA_KK_SHADER_LOG");
++   if (!dir || !*dir)
++      return;
++
++   size_t len = strlen(src);
++   char name[128];
++   int n = hash_name(name, sizeof(name), src, len);
++   snprintf(name + n, sizeof(name) - n, "-%lx-%ld-%ld.metal",
++            (unsigned long)opts.languageVersion, (long)opts.mathMode,
++            (long)opts.mathFloatingPointFunctions);
++   /* For the pipelines made of it. */
++   objc_setAssociatedObject(lib, &library_name_key,
++                            [NSString stringWithUTF8String:name],
++                            OBJC_ASSOCIATION_RETAIN);
++   log_file(dir, name, src, len);
+ }
+ 
++static void
++log_render_pipeline(MTL4RenderPipelineDescriptor *desc)
++{
++   const char *dir = getenv("MESA_KK_SHADER_LOG");
++   if (!dir || !*dir)
++      return;
++
++   MTL4LibraryFunctionDescriptor *vs = (MTL4LibraryFunctionDescriptor *)desc.vertexFunctionDescriptor;
++   MTL4LibraryFunctionDescriptor *fs = (MTL4LibraryFunctionDescriptor *)desc.fragmentFunctionDescriptor;
++   if (![vs isKindOfClass:[MTL4LibraryFunctionDescriptor class]] ||
++       ![fs isKindOfClass:[MTL4LibraryFunctionDescriptor class]])
++      return;
++   NSString *vs_name = objc_getAssociatedObject(vs.library, &library_name_key);
++   NSString *fs_name = objc_getAssociatedObject(fs.library, &library_name_key);
++   if (vs_name == nil || fs_name == nil)
++      return;
++
++   NSMutableString *text = [NSMutableString string];
++   [text appendFormat:@"vs %@ %@\nfs %@ %@\n", vs_name, vs.name, fs_name, fs.name];
++   [text appendFormat:@"topology %lu\namplification %lu\nsamples %lu\nrasterization %d\n",
++                      (unsigned long)desc.inputPrimitiveTopology,
++                      (unsigned long)desc.maxVertexAmplificationCount,
++                      (unsigned long)desc.rasterSampleCount,
++                      (int)desc.rasterizationEnabled];
++   for (unsigned i = 0; i < 8; i++) {
++      MTLPixelFormat format = desc.colorAttachments[i].pixelFormat;
++      if (format != MTLPixelFormatInvalid)
++         [text appendFormat:@"color %u %lu\n", i, (unsigned long)format];
++   }
++
++   const char *c = [text UTF8String];
++   size_t len = strlen(c);
++   char name[64];
++   int n = hash_name(name, sizeof(name), c, len);
++   snprintf(name + n, sizeof(name) - n, ".pipeline");
++   log_file(dir, name, c, len);
++}
++
+ /* Library */
+ mtl_library *
+ mtl_new_library(mtl_compiler *compiler, const char *src,
+@@ -136,7 +200,7 @@
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
+       } else {
+-         log_library_source(src, opts);
++         log_library_source(lib, src, opts);
+       }
+ 
+       return lib;
+@@ -276,6 +340,8 @@
+ 
+       if (pipeline == nil) {
+          fprintf(stderr, "Failed to create MTLRenderPipelineState: %s\n", [error.localizedDescription UTF8String]);
++      } else {
++         log_render_pipeline(desc);
+       }
+ 
+       return pipeline;
