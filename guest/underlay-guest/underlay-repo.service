@@ -1,0 +1,13 @@
+# The app's package repository, copied where pacman.conf's [underlay]
+# repository points (see /usr/lib/underlay/sync-repo). Nothing waits for it.
+[Unit]
+Description=Copy the Underlay app's package repository
+Documentation=https://github.com/seg6/underlay
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/underlay/sync-repo
+
+[Install]
+WantedBy=multi-user.target

@@ -202,7 +202,13 @@ unsafe extern "C" {
         features: u32,
         flags: u32,
     ) -> i32;
-    pub fn krun_add_virtiofs(ctx: u32, tag: *const c_char, path: *const c_char) -> i32;
+    pub fn krun_add_virtiofs3(
+        ctx: u32,
+        tag: *const c_char,
+        path: *const c_char,
+        shm_size: u64,
+        read_only: bool,
+    ) -> i32;
     pub fn krun_set_reset_exit_code(ctx: u32, code: u8) -> i32;
     pub fn krun_set_kernel(
         ctx: u32,

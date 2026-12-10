@@ -184,6 +184,24 @@ a stereo sink and source. The microphone is the Mac's default input, in
 use only while something in the guest records; macOS asks once for
 access, and records silence if it is denied.
 
+## Updating the guest's packages
+
+The bundle carries our packages (`linux-underlay`, `underlay-agent`,
+`underlay-guest`) as a pacman repository, made by `dist/repo.py` from
+`bundle.sh -p DIR`. The app shares it read-only as `underlay-repo`; at
+boot `underlay-repo.service` copies it to `/var/lib/underlay/repo` when it
+changed, and pacman.conf's `[underlay]` section, added by underlay-guest
+before the distribution's repositories, points there. A newer app
+therefore updates the guest the Arch way: `pacman -Syu`. The local copy
+keeps pacman working when the share is missing.
+
+A disk made before underlay-guest 1-10 has no `[underlay]` section yet;
+once, as root:
+
+```sh
+mount -t virtiofs -o ro underlay-repo /mnt && pacman -U /mnt/*.pkg.tar.* && umount /mnt
+```
+
 ## The harness
 
 Every claim of done carries a number from a suite. Each run writes

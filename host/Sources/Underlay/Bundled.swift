@@ -6,6 +6,8 @@
 //   Contents/Frameworks/*.dylib
 //   Contents/Resources/vulkan/kosmickrisp_icd.json
 //   Contents/Resources/disk.img.lzfse     the image, packed by --pack-image
+//   Contents/Resources/repo/              our guest packages, shared read-only
+//                                         as underlay-repo (dist/repo.py)
 //
 // Settings (`defaults write <bundle id> <key> <value>`): cpus, memoryMiB,
 // diskGiB. The disk only ever grows. For development, UNDERLAY_SSH_PORT
@@ -25,6 +27,7 @@ enum Bundled {
     static var gvproxy: URL { contents.appendingPathComponent("Helpers/gvproxy") }
     static var icd: URL { contents.appendingPathComponent("Resources/vulkan/kosmickrisp_icd.json") }
     static var packedImage: URL { contents.appendingPathComponent("Resources/disk.img.lzfse") }
+    static var repo: URL { contents.appendingPathComponent("Resources/repo") }
 
     static var support: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -134,8 +137,12 @@ enum Bundled {
     static func underlaydArguments(net: URL) -> [String] {
         try? FileManager.default.createDirectory(at: consoleLog.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
-        return ["--disk", disk.path, "--net", net.path, "--icd", icd.path, "--console", consoleLog.path,
-                "--cpus", String(cpus), "--memory", String(memoryMiB)]
+        var args = ["--disk", disk.path, "--net", net.path, "--icd", icd.path, "--console", consoleLog.path,
+                    "--cpus", String(cpus), "--memory", String(memoryMiB)]
+        if FileManager.default.fileExists(atPath: repo.appendingPathComponent("underlay.db").path) {
+            args += ["--share-ro", "underlay-repo=\(repo.path)"]
+        }
+        return args
     }
 }
 

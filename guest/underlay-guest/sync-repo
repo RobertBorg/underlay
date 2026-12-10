@@ -1,0 +1,21 @@
+#!/bin/sh
+# Copies the app's package repository into /var/lib/underlay/repo, the
+# [underlay] repository of pacman.conf, when it differs. The app shares it
+# read-only as the virtio-fs tag underlay-repo; the copy keeps pacman
+# working when the share is missing (an older app, a VM run by hand), and
+# `pacman -Syu` then brings this guest's Underlay packages up to the app's.
+set -eu
+share=/run/underlay/repo-share
+repo=/var/lib/underlay/repo
+mkdir -p "$share" "$repo"
+mount -t virtiofs -o ro underlay-repo "$share" 2>/dev/null || exit 0
+trap 'umount "$share"' EXIT
+[ -f "$share/underlay.db" ] || exit 0
+cmp -s "$share/underlay.db" "$repo/underlay.db" && exit 0
+rm -rf "${repo:?}.new"
+cp -R "$share/." "$repo.new"
+rm -rf "${repo:?}.old"
+mv "$repo" "$repo.old"
+mv "$repo.new" "$repo"
+rm -rf "${repo:?}.old"
+echo "the app's package repository changed: pacman -Syu updates the Underlay packages"

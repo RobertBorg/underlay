@@ -61,6 +61,10 @@ struct Args {
     /// Shares a host directory as virtiofs: TAG=PATH.
     #[arg(long = "share")]
     shares: Vec<String>,
+    /// Shares a host directory as virtiofs that the guest cannot write:
+    /// TAG=PATH. The app shares its package repository this way.
+    #[arg(long = "share-ro")]
+    shares_ro: Vec<String>,
     /// Where the guest console goes.
     #[arg(long)]
     console: Option<PathBuf>,
@@ -262,15 +266,16 @@ fn main() -> Result<()> {
             krun::krun_add_vsock_port(ctx, underlay_proto::agent::PORT, agent_path.as_ptr()),
         )?
     };
-    for share in &args.shares {
+    let shares = args.shares.iter().map(|s| (s, false));
+    for (share, read_only) in shares.chain(args.shares_ro.iter().map(|s| (s, true))) {
         let (tag, path) = share
             .split_once('=')
             .with_context(|| format!("--share {share:?} is not TAG=PATH"))?;
         let (tag, path) = (CString::new(tag)?, cstr(Path::new(path))?);
         unsafe {
             k(
-                "krun_add_virtiofs",
-                krun::krun_add_virtiofs(ctx, tag.as_ptr(), path.as_ptr()),
+                "krun_add_virtiofs3",
+                krun::krun_add_virtiofs3(ctx, tag.as_ptr(), path.as_ptr(), 0, read_only),
             )?
         };
     }

@@ -14,6 +14,13 @@ built; the host never runs a command the guest supplied.
 |---|---|---|---|---|
 | | | | | none built yet |
 
+## What the host gives the guest
+
+- Its packages, as the read-only virtio-fs share `underlay-repo` from the
+  app bundle. The guest's pacman takes them without signatures
+  (`SigLevel = Optional TrustAll`): the guest trusts its host anyway, and
+  the bundle is signed as a whole. The guest cannot write to the share.
+
 ## Touch ID
 
 The guest's fingerprint reader asks the host to run a LocalAuthentication

@@ -1,11 +1,12 @@
 # The guest side of Underlay that is not the kernel: GPU environment,
 # pacing, growing the disk, the console font, making the first account, a
 # boot without waits, how libinput takes the Mac's trackpad, no sleep of
-# the guest's own, and the Mac's battery.
+# the guest's own, the Mac's battery, and the app's packages as a
+# pacman repository.
 # No desktop: what to install is the user's choice.
 pkgname=underlay-guest
 pkgver=1
-pkgrel=9
+pkgrel=10
 pkgdesc="Settings for Arch Linux ARM running under Underlay"
 arch=('any')
 url="https://github.com/seg6/underlay"
@@ -24,8 +25,10 @@ source=('50-underlay-mesa.conf'
         'serial-getty-term.conf'
         '50-underlay.quirks'
         '50-underlay-sleep.conf'
-        'underlay-modules.conf')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'underlay-modules.conf'
+        'sync-repo'
+        'underlay-repo.service')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 50-underlay-mesa.conf "$pkgdir/etc/environment.d/50-underlay-mesa.conf"
@@ -40,4 +43,6 @@ package() {
   install -Dm644 50-underlay.quirks "$pkgdir/usr/share/libinput/50-underlay.quirks"
   install -Dm644 50-underlay-sleep.conf "$pkgdir/usr/lib/systemd/sleep.conf.d/50-underlay.conf"
   install -Dm644 underlay-modules.conf "$pkgdir/usr/lib/modules-load.d/underlay.conf"
+  install -Dm755 sync-repo "$pkgdir/usr/lib/underlay/sync-repo"
+  install -Dm644 underlay-repo.service "$pkgdir/usr/lib/systemd/system/underlay-repo.service"
 }

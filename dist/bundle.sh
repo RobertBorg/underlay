@@ -1,19 +1,21 @@
 #!/bin/bash
 # Assembles Underlay.app: the app, underlayd and gvproxy as helpers, the
 # vendored libraries with every non-system library they load, the Vulkan
-# driver's manifest, and the guest image packed for first run. Signed ad
-# hoc; a release signs again with a Developer ID.
+# driver's manifest, the guest image packed for first run, and our guest
+# packages as a pacman repository the guest updates from. Signed ad hoc; a
+# release signs again with a Developer ID.
 #
-#   dist/bundle.sh [-i disk.img] [-o target/Underlay.app]
+#   dist/bundle.sh [-i disk.img] [-p packages-dir] [-o target/Underlay.app]
 #
 # Run vendor/build.sh and dist/dev-build.sh first. Without -i the bundle
-# has no image and only runs with arguments.
+# has no image and only runs with arguments; without -p the guest keeps the
+# packages it has.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=$root/target/vendor/prefix
-image= app=$root/target/Underlay.app
-while getopts i:o: o; do
-    case $o in i) image=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
+image= packages= app=$root/target/Underlay.app
+while getopts i:p:o: o; do
+    case $o in i) image=$OPTARG ;; p) packages=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
 done
 
 rm -rf "$app"
@@ -120,6 +122,11 @@ EOF
 if [ -n "$image" ]; then
     echo "packing $image"
     "$c/MacOS/Underlay" --pack-image "$image" "$c/Resources/disk.img.lzfse"
+fi
+
+if [ -n "$packages" ]; then
+    echo "repository from $packages"
+    python3 "$root/dist/repo.py" "$c/Resources/repo" "$packages"/*.pkg.tar.*
 fi
 
 for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy"; do

@@ -5,6 +5,28 @@ set_font() {
     fi
 }
 
+# Underlay's own packages come with the app (sync-repo), from a repository
+# listed before the distribution's. pacman.conf belongs to pacman and to the
+# user, so the section is added once rather than shipped.
+add_repo() {
+    # An empty database until the app's arrives, so pacman -Sy works.
+    mkdir -p /var/lib/underlay/repo
+    [ -e /var/lib/underlay/repo/underlay.db ] ||
+        tar -czf /var/lib/underlay/repo/underlay.db -T /dev/null
+    grep -q '^\[underlay\]' /etc/pacman.conf && return
+    awk 'BEGIN { done = 0 }
+         /^\[/ && $0 != "[options]" && !done {
+             print "# Underlay'"'"'s packages, from the app (see /usr/lib/underlay/sync-repo)."
+             print "[underlay]"
+             print "SigLevel = Optional TrustAll"
+             print "Server = file:///var/lib/underlay/repo"
+             print ""
+             done = 1
+         }
+         { print }' /etc/pacman.conf > /etc/pacman.conf.underlay &&
+        mv /etc/pacman.conf.underlay /etc/pacman.conf
+}
+
 # var-lib-machines.mount (machinectl's image store in /var/lib/machines.raw)
 # is pulled in by remote-fs.target on every boot and, being a mount unit,
 # waits out systemd's mount rate limit before finding it has nothing to
@@ -12,10 +34,12 @@ set_font() {
 # use machinectl's raw images.
 post_install() {
     set_font
-    systemctl enable underlay-firstboot.service underlay-esp.service >/dev/null 2>&1 || true
+    add_repo
+    systemctl enable underlay-firstboot.service underlay-esp.service underlay-repo.service >/dev/null 2>&1 || true
     systemctl mask var-lib-machines.mount >/dev/null 2>&1 || true
 }
 
 post_upgrade() {
-    systemctl enable underlay-esp.service >/dev/null 2>&1 || true
+    add_repo
+    systemctl enable underlay-esp.service underlay-repo.service >/dev/null 2>&1 || true
 }
