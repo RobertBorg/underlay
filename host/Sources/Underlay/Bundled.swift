@@ -5,7 +5,10 @@
 //   Contents/Helpers/underlayd, gvproxy
 //   Contents/Frameworks/*.dylib
 //   Contents/Resources/vulkan/kosmickrisp_icd.json
-//   Contents/Resources/disk.img.lzfse     the image, packed by --pack-image
+//   Contents/Resources/disk.img.lzfse     the image, packed by --pack-image,
+//                                         or, in its place,
+//   Contents/Resources/builder/           what builds one on first run
+//                                         (ImageBuild.swift)
 //   Contents/Resources/repo/              our guest packages, shared read-only
 //                                         as underlay-repo (dist/repo.py)
 //   Contents/Resources/shaders/           Metal shader sources compiled at
@@ -35,6 +38,8 @@ enum Bundled {
     static var shaderSeeds: URL { contents.appendingPathComponent("Resources/shaders") }
 
     static var support: URL {
+        // For trying a bundle beside an installed one.
+        if let dir = ProcessInfo.processInfo.environment["UNDERLAY_SUPPORT"] { return URL(fileURLWithPath: dir) }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Underlay")
     }
@@ -66,16 +71,28 @@ enum Bundled {
         return UInt64(n > 0 ? n : 128) << 30
     }
 
-    /// Unpacks the image on first run and grows the disk to its set size;
-    /// the guest grows its root partition into it at boot.
-    static func prepareDisk(progress: ((Double) -> Void)? = nil) throws {
+    /// Makes the disk on first run, from the bundle's image or, where the
+    /// bundle has the builder instead, from the network, and grows it to
+    /// its set size; the guest grows its root partition into it at boot.
+    /// `progress` gets how far (0 to 1) and what is being done.
+    static func prepareDisk(progress: ((Double, String) -> Void)? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: disk.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !fm.fileExists(atPath: disk.path) {
-            NSLog("Underlay: unpacking the image to %@", disk.path)
             let partial = disk.appendingPathExtension("partial")
             try? fm.removeItem(at: partial)
-            try ImagePack.unpack(packedImage, to: partial, progress: progress)
+            if fm.fileExists(atPath: packedImage.path) {
+                NSLog("Underlay: unpacking the image to %@", disk.path)
+                try ImagePack.unpack(packedImage, to: partial) { f in
+                    progress?(f, "Unpacking the disk · \(Int(f * 100))%")
+                }
+            } else if ImageBuild.available {
+                NSLog("Underlay: building the system for %@", disk.path)
+                try ImageBuild.make(partial, progress: progress)
+            } else {
+                throw NSError(domain: "Underlay", code: 5,
+                              userInfo: [NSLocalizedDescriptionKey: "the app has neither a disk image nor its builder"])
+            }
             try fm.moveItem(at: partial, to: disk)
         }
         let size = (try fm.attributesOfItem(atPath: disk.path)[.size] as? NSNumber)?.uint64Value ?? 0

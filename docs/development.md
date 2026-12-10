@@ -99,16 +99,32 @@ back for most of the first second of boot (see the comments in
 ## The app bundle
 
 ```sh
-dist/bundle.sh -i disk.img        # target/Underlay.app
+dist/bundle.sh -k Image -b builder.img -p pkgs   # target/Underlay.app, 160 MB
+dist/bundle.sh -i disk.img -p pkgs               # with the image inside, 630 MB
 ```
 
 The bundle holds the app, `underlayd` and `gvproxy` as helpers, the
 vendored libraries with every non-system library they load (install names
-rewritten to `@rpath`), the Vulkan driver's manifest, and the image packed
-with LZFSE (`Underlay --pack-image`). Opened with no arguments, the app
-unpacks the image on first run into
-`~/Library/Application Support/Underlay/machines/ID/disk.img`, sparse,
-grows the file to its set size, starts `gvproxy` with no port forwards and
+rewritten to `@rpath`), the Vulkan driver's manifest, the guest packages,
+and what makes a machine's disk. That is the image builder (`-k`, `-b`:
+the kernel and `guest/image/make-builder.sh`'s initramfs, with
+`guest/image/build-image.sh`): on first run the app boots it in a VM of
+its own against an empty disk, and it downloads Arch Linux ARM (some
+800 MB, signature checked), updates it and installs the bundle's packages,
+as `dist/build-image.sh` has it do for a development image
+(`ImageBuild.swift`). The window shows how far it is; a failure (no
+network, a mirror down) is named there with a button to try again, and the
+builder's console is kept in `~/Library/Logs/Underlay/image-build.log`.
+The result stays as `base.img` in `~/Library/Application Support/Underlay`,
+so a further machine is a copy of it (a clone, on APFS) and needs no
+network; a base a month old is built again when a machine is next made.
+`Underlay --build-image DISK` does the same from a terminal, and
+`UNDERLAY_SUPPORT=DIR` moves the app's folder, to try a bundle beside an
+installed one. With `-i` the bundle carries an image instead, packed with
+LZFSE (`Underlay --pack-image`), and first run needs no network and
+unpacks it. Either way the disk is at
+`~/Library/Application Support/Underlay/machines/ID/disk.img`, sparse; the
+app grows the file to its set size, starts `gvproxy` with no port forwards and
 boots the disk. A machine is one Linux installation: its folder holds the
 disk and `machine.json` (name, processors, memory, disk size, shared
 folders; `Machines.swift`). The settings window's Machines tab makes,
@@ -271,7 +287,7 @@ With no disk yet, the bundled app first shows a window: what Underlay
 is, the Linux account to make, a desktop to set up, the Accessibility and microphone
 permissions (with what to do in System Settings while that is open, and a
 tick once macOS has it), the folders and clipboard to share, the app's
-keys, and then the unpacking of the disk with its progress
+keys, and then the making of the disk with its progress
 (`Onboarding.swift`). The account goes to
 the guest's agent once it connects, and `firstboot` (underlay-guest) makes
 it before the console's login prompt, logging it in on tty1 if asked; a

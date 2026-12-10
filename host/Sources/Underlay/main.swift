@@ -3,6 +3,9 @@
 //   Underlay                       from the app bundle: everything bundled
 //   Underlay --underlayd PATH -- [underlayd arguments...]
 //   Underlay --pack-image DISK OUT    pack a disk image for the bundle
+//   Underlay --build-image DISK       from the bundle: make a new machine's
+//                                     disk as the first run would, saying
+//                                     how far it is on standard output
 //
 // Displays, the control socket and the display channel are added to
 // underlayd's arguments here. Ctrl+Option+Command+Q stops the guest.
@@ -44,6 +47,19 @@ struct Options {
                     exit(0)
                 } catch {
                     FileHandle.standardError.write("pack-image: \(error.localizedDescription)\n".data(using: .utf8)!)
+                    exit(1)
+                }
+            case "--build-image":
+                guard let dst = it.next() else { break }
+                do {
+                    var shown = ""
+                    try ImageBuild.make(URL(fileURLWithPath: dst)) { fraction, status in
+                        let line = "\(Int(fraction * 100))% \(status)"
+                        if line != shown { shown = line; print(line); fflush(stdout) }
+                    }
+                    exit(0)
+                } catch {
+                    FileHandle.standardError.write("build-image: \(error.localizedDescription)\n".data(using: .utf8)!)
                     exit(1)
                 }
             case "--": while let r = it.next() { o.passthrough.append(r) }
@@ -720,7 +736,10 @@ final class App: NSObject, NSApplicationDelegate {
         return true
     }
 
-    func applicationWillTerminate(_ note: Notification) { openAgainAfterExit() }
+    func applicationWillTerminate(_ note: Notification) {
+        ImageBuild.cancel()
+        openAgainAfterExit()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let vm, vm.isRunning else { return .terminateNow }

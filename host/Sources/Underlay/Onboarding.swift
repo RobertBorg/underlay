@@ -2,7 +2,7 @@
 // Underlay is, asks for the Linux account (which the agent hands to the
 // guest's first-boot service, so nothing is typed on a console), walks
 // through the two permissions the app can use, asks what of the Mac's to
-// share, names the keys that stay with the app, and then unpacks the disk
+// share, names the keys that stay with the app, and then makes the disk
 // where its progress can be seen. Shown when there is no disk yet;
 // `--onboarding` shows it in a development run.
 import AppKit
@@ -82,8 +82,13 @@ final class OnboardingModel: ObservableObject {
     @Published var clipboard = true
 
     @Published var progress = 0.0
-    @Published var status = "Unpacking the disk"
+    @Published var status = "Getting ready"
     @Published var failure: String?
+    /// Sets up again after a failure.
+    var retry: (() -> Void)?
+    /// Whether the system comes from the network (ImageBuild) and not from
+    /// the bundle.
+    let downloads = !FileManager.default.fileExists(atPath: Bundled.packedImage.path) && ImageBuild.available
 
     var onStart: () -> Void = {}
     var onReturn: () -> Void = {}
@@ -130,9 +135,9 @@ final class OnboardingModel: ObservableObject {
 }
 
 final class Onboarding: NSObject, NSWindowDelegate {
-    /// Unpacks the disk, reporting how far it is (0 to 1), off the main
-    /// thread.
-    typealias Prepare = (@escaping (Double) -> Void) throws -> Void
+    /// Makes the disk, reporting how far it is (0 to 1) and what it is
+    /// doing, off the main thread.
+    typealias Prepare = (@escaping (Double, String) -> Void) throws -> Void
 
     private let window: NSWindow
     private let prepare: Prepare?
@@ -214,17 +219,19 @@ final class Onboarding: NSObject, NSWindowDelegate {
             done(account)
         }
         guard let prepare else { return finish() }
-        var shown = 0
+        model.failure = nil
+        model.retry = { [weak self] in self?.setUp() }
+        var shown = ""
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             do {
-                try prepare { fraction in
-                    // A report per megabyte; the bar needs one per percent.
-                    let percent = Int(fraction * 100)
-                    guard percent != shown else { return }
-                    shown = percent
+                try prepare { fraction, status in
+                    // A report per megabyte; the window needs one per change.
+                    let text = "\(Int(fraction * 100)) \(status)"
+                    guard text != shown else { return }
+                    shown = text
                     DispatchQueue.main.async { [self] in
                         model.progress = fraction
-                        model.status = "Unpacking the disk · \(percent)%"
+                        model.status = status
                     }
                 }
                 DispatchQueue.main.async(execute: finish)
@@ -565,13 +572,17 @@ private struct SetUp: View {
             Mark(size: 72)
             Text("Setting up Linux").font(.system(size: 20, weight: .semibold)).padding(.top, 16)
             if let failure = model.failure {
-                Text("The disk could not be unpacked: \(failure)").font(.system(size: 13)).foregroundStyle(.red)
+                Text("Linux could not be set up: \(failure)").font(.system(size: 13)).foregroundStyle(.red)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
-                Button("Quit") { NSApp.terminate(nil) }.controlSize(.large).padding(.top, 18)
+                HStack(spacing: 10) {
+                    Button("Quit") { NSApp.terminate(nil) }.controlSize(.large)
+                    Button("Try Again") { model.retry?() }.controlSize(.large).keyboardShortcut(.defaultAction)
+                }.padding(.top, 18)
             } else {
                 ProgressView(value: model.progress).progressViewStyle(.linear).frame(width: 260).padding(.top, 22)
                 Text(model.status).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().padding(.top, 10)
-                Text("About a minute, once. Then the screen goes to Linux.")
+                Text(model.downloads ? "Arch Linux is downloaded and installed: a few minutes, once. Then the screen goes to Linux."
+                    : "About a minute, once. Then the screen goes to Linux.")
                     .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.top, 4)
             }
         }

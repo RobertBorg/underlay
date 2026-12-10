@@ -22,7 +22,7 @@ and a signed release; see the documents for what each part does today.
 
 ```sh
 vendor/build.sh && dist/dev-build.sh      # libraries, underlayd, the app
-dist/bundle.sh -i disk.img                # target/Underlay.app
+dist/bundle.sh -k Image -b builder.img -p pkgs   # target/Underlay.app
 ```
 
 | Document | What it holds |

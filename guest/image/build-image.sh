@@ -26,7 +26,10 @@
 set -eu
 
 log() { echo "underlay-image: $*" > /dev/console; }
-die() { log "FAILED: $*"; sleep 2; poweroff -f; }
+die() { trap - EXIT; log "FAILED: $*"; sleep 2; poweroff -f; }
+# A command that fails ends the script (set -e): say so on the console,
+# where whoever started the build reads how it went, and power off.
+trap 'rc=$?; [ "$rc" = 0 ] || die "a step failed (status $rc)"' EXIT
 
 DISK=/dev/vda
 HOSTNAME=
@@ -76,8 +79,21 @@ mount "$ESP" /mnt/boot
 log "downloading $TARBALL_URL"
 mkdir -p /mnt/var/tmp
 T=/mnt/var/tmp/alarm.tar.gz
-curl -fsSL -o "$T" "$TARBALL_URL"
-curl -fsSL -o "$T.sig" "$TARBALL_URL.sig"
+# How far the download is, each second, for whoever shows it. The size
+# is in the headers, the last of them after the redirects; 0 if the mirror
+# does not say.
+size() { grep -i '^content-length:' | tail -1 | grep -o '[0-9]*'; }
+total=$(curl -fsSLI "$TARBALL_URL" 2>/dev/null | size)
+( while sleep 1; do
+      [ -f "$T" ] || continue
+      [ "${total:-0}" -gt 0 ] 2>/dev/null || total=$(size < "$T.hdr" 2>/dev/null)
+      log "downloaded $(( $(stat -c %s "$T") >> 20 )) of $(( ${total:-0} >> 20 )) MiB"
+  done ) &
+watch=$!
+curl -fsSL --retry 3 -D "$T.hdr" -o "$T" "$TARBALL_URL" || { kill $watch; die "Arch Linux ARM could not be downloaded; is the Mac online?"; }
+kill $watch 2>/dev/null || true
+rm -f "$T.hdr"
+curl -fsSL --retry 3 -o "$T.sig" "$TARBALL_URL.sig" || die "the download's signature could not be fetched"
 gpgv --keyring /etc/underlay/archlinuxarm.gpg "$T.sig" "$T" 2>/dev/null || die "bad signature on the tarball"
 
 log "extracting"
@@ -108,7 +124,8 @@ fi
 # back for whoever passes a device through.
 fw=$(chr pacman -Qq | grep '^linux-firmware' || true)
 [ -n "$fw" ] && chr pacman -Rdd --noconfirm $fw >/dev/null
-chr pacman -Syu --noconfirm
+chr pacman -Syu --noconfirm || die "the system could not be updated from Arch's mirrors"
+log "installing our packages"
 chr sh -c 'pacman -U --noconfirm /share/pkgs/*.pkg.tar.*'
 [ -n "$EXTRA_PACKAGES" ] && chr pacman -S --noconfirm --needed $EXTRA_PACKAGES
 # pacman-key leaves a gpg-agent running, which would keep /mnt busy.

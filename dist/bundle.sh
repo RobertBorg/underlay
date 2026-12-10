@@ -6,19 +6,23 @@
 # sources to compile at start. Signed ad hoc; a release signs again with a
 # Developer ID.
 #
-#   dist/bundle.sh [-i disk.img] [-p packages-dir] [-s shaders-dir] [-o target/Underlay.app]
+#   dist/bundle.sh [-i disk.img | -k Image -b builder.img] [-p packages-dir]
+#                  [-s shaders-dir] [-o target/Underlay.app]
 #
-# Run vendor/build.sh and dist/dev-build.sh first. Without -i the bundle
-# has no image and only runs with arguments; without -p the guest keeps the
-# packages it has. -s takes a shader log (underlayd --shader-log) gathered
+# Run vendor/build.sh and dist/dev-build.sh first. -i packs an image into
+# the bundle, some 500 MB of it. -k and -b put the image builder there
+# instead (the kernel and guest/image/make-builder.sh's initramfs), and the
+# app builds the image on first run from the network, with the packages of
+# -p. With neither the bundle only runs with arguments. Without -p the guest
+# keeps the packages it has. -s takes a shader log (underlayd --shader-log) gathered
 # with the same Mesa; without it a new install compiles shaders as it
 # meets them.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=$root/target/vendor/prefix
-image= packages= shaders= app=$root/target/Underlay.app
-while getopts i:p:s:o: o; do
-    case $o in i) image=$OPTARG ;; p) packages=$OPTARG ;; s) shaders=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
+image= kernel= builder= packages= shaders= app=$root/target/Underlay.app
+while getopts i:k:b:p:s:o: o; do
+    case $o in i) image=$OPTARG ;; k) kernel=$OPTARG ;; b) builder=$OPTARG ;; p) packages=$OPTARG ;; s) shaders=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
 done
 
 rm -rf "$app"
@@ -133,6 +137,15 @@ EOF
 if [ -n "$image" ]; then
     echo "packing $image"
     "$c/MacOS/Underlay" --pack-image "$image" "$c/Resources/disk.img.lzfse"
+fi
+
+if [ -n "$kernel$builder" ]; then
+    [ -n "$kernel" ] && [ -n "$builder" ] && [ -n "$packages" ] || { echo "-k, -b and -p go together" >&2; exit 2; }
+    echo "image builder from $kernel and $builder"
+    mkdir -p "$c/Resources/builder"
+    "$c/MacOS/Underlay" --pack-image "$kernel" "$c/Resources/builder/Image.lzfse"
+    cp "$builder" "$c/Resources/builder/builder.img"
+    cp "$root/guest/image/build-image.sh" "$c/Resources/builder/build-image.sh"
 fi
 
 if [ -n "$packages" ]; then
