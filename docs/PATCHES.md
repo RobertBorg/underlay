@@ -84,4 +84,7 @@ without it `hv_vm_map` fails.
 Until KosmicKrisp has transform feedback, the guest sets
 `MESA_LOADER_DRIVER_OVERRIDE=zink`, `MESA_GL_VERSION_OVERRIDE=4.6`,
 `MESA_GLES_VERSION_OVERRIDE=3.2` and `MESA_GLSL_VERSION_OVERRIDE=460` for
-every login.
+every login. It also sets `VN_PERF=no_async_present`: Venus otherwise
+presents on a thread of its own and drops the present after one that failed
+there, which left Qt Quick programs (KDE's System Settings) without a window
+when their first frame met a resize.
