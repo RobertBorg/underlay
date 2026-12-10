@@ -87,7 +87,17 @@ struct Scanout {
     pending: Option<Pending>,
     /// A recent vsync and the refresh period, in ns.
     vsync: Option<(u64, u64)>,
+    /// When the last flush was let go and why (a `RELEASED_*`); the guest's
+    /// next frame starts there.
+    released: (u64, u32),
 }
+
+/// Why a flush was let go: on the vsync timeline, on the app's report that
+/// its frame was shown, at the deadline, or because nothing would show it.
+pub const RELEASED_TIMED: u32 = 1;
+pub const RELEASED_REPORTED: u32 = 2;
+pub const RELEASED_DEADLINE: u32 = 3;
+pub const RELEASED_UNSHOWN: u32 = 4;
 
 #[derive(Default)]
 struct Counts {
@@ -182,6 +192,7 @@ impl Presents {
         {
             counts.reported += 1;
             s.pending = None;
+            s.released = (now_ns(), RELEASED_REPORTED);
             self.release(scanout);
         }
     }
@@ -192,8 +203,15 @@ impl Presents {
         if let Some(s) = guard.0.get_mut(scanout as usize)
             && s.pending.take().is_some()
         {
+            s.released = (now_ns(), RELEASED_UNSHOWN);
             self.release(scanout);
         }
+    }
+
+    /// When the scanout's last flush was let go and why; `(0, 0)` before
+    /// the first.
+    pub fn released(&self, scanout: u32) -> (u64, u32) {
+        self.scanouts.lock().unwrap().0.get(scanout as usize).map_or((0, 0), |s| s.released)
     }
 
     /// The scanouts released since the last call, as a bit mask.
@@ -220,6 +238,7 @@ impl Presents {
                     && p.release_ns <= now
                 {
                     s.pending = None;
+                    s.released = (now, if p.timed { RELEASED_TIMED } else { RELEASED_DEADLINE });
                     if p.timed {
                         counts.on_time += 1;
                     } else {

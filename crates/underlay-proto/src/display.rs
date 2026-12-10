@@ -15,7 +15,8 @@
 //!   `IOSurfaceCreateMachPort`), then `u32 scanout, u32 generation,
 //!   u32 width, u32 height`.
 //! - `FRAME`: `u32 scanout, u32 generation, u32 index, u32 dropped,
-//!   u64 seq, u64 flush_ns, u32 x, u32 y, u32 width, u32 height`.
+//!   u64 seq, u64 flush_ns, u32 x, u32 y, u32 width, u32 height,
+//!   u64 released_ns, u32 released_why, u32 reserved`.
 //!   `dropped` counts the guest's frames on this scanout that never got a
 //!   surface; `flush_ns` is when the guest's flush reached `underlayd`, on
 //!   the `CLOCK_UPTIME_RAW` clock (the clock of `mach_absolute_time` and
@@ -23,7 +24,11 @@
 //!   pixels, holds everything that changed since the last frame sent: the
 //!   surface holds the whole frame, so the app may keep showing older
 //!   surfaces outside it. The first frame of a generation is to be shown
-//!   whole.
+//!   whole. `released_ns` is when the flush before this one was let go,
+//!   which is when the guest could start on this frame, and
+//!   `released_why` how (1 on the vsync timeline, 2 on the app's report,
+//!   3 at the deadline, 4 with nothing to show it; 0 when unpaced): they
+//!   say whose time a late frame took.
 //! - `DISABLED`: `u32 scanout`. The guest turned the scanout off.
 //! - `CURSOR`: `u32 scanout, u32 width, u32 height, u32 hot_x, u32 hot_y`,
 //!   then [`CURSOR_MAX`]² pixels of 4 bytes, of which the first `height`

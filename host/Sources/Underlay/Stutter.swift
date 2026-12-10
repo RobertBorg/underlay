@@ -14,6 +14,30 @@ final class Stutter {
     /// The shader log underlayd keeps, to tell a compile's hitch apart.
     static var shaderLog: URL?
 
+    /// A frame's way here, in CLOCK_UPTIME_RAW ns: when the guest's flush
+    /// before it was let go (and why, as underlayd's pacing numbers it),
+    /// when its own flush reached underlayd, when the app got it and when
+    /// it was given to the layer.
+    struct Times {
+        var released: UInt64, why: UInt32
+        var flush: UInt64, received: UInt64, applied: UInt64
+
+        static let whys = ["unpaced", "timed", "reported", "deadline", "unshown"]
+    }
+
+    /// The frames up to the late one, each with its times in ms after the
+    /// vsync that showed the frame before the gap: when the guest was let
+    /// go for it (and why), when its flush reached underlayd, when the app
+    /// got it and gave it to the layer.
+    static func account(_ history: [(seq: UInt64, times: Times)], shown seq: UInt64, before: UInt64) -> String {
+        func ms(_ t: UInt64) -> String { String(format: "%.1f", (Double(t) - Double(before)) / 1e6) }
+        return history.filter { $0.seq <= seq }.suffix(5).map { f in
+            let t = f.times
+            let go = t.released > 0 ? "go \(ms(t.released)) \(Times.whys[Int(min(t.why, 4))]) " : ""
+            return "#\(f.seq) \(go)flush \(ms(t.flush)) got \(ms(t.received)) set \(ms(t.applied))"
+        }.joined(separator: "; ")
+    }
+
     /// Main thread: one per scanout, fed by its pacer.
     final class Meter {
         let scanout: UInt32
@@ -21,7 +45,7 @@ final class Stutter {
         /// The newest vsyncs a new frame was shown at, newest last.
         private var recent: [UInt64] = []
         private var period: UInt64 = 8_333_333
-        private var pending: (gap: UInt64, at: UInt64, after: Int)?
+        private var pending: (gap: UInt64, at: UInt64, after: Int, account: String)?
         private(set) var hitches = 0
         private(set) var last: (gap: UInt64, at: UInt64)?
         /// Worst gaps of the last five seconds, among frames at full rate.
@@ -29,7 +53,7 @@ final class Stutter {
 
         init(scanout: UInt32) { self.scanout = scanout }
 
-        func frame(vsync: UInt64, period: UInt64) {
+        func frame(vsync: UInt64, period: UInt64, seq: UInt64, history: [(seq: UInt64, times: Times)]) {
             if period > 0 { self.period = period }
             let full = self.period * 3 / 2
             shown.append(vsync)
@@ -43,7 +67,7 @@ final class Stutter {
                     if gap <= full {
                         p.after += 1
                         pending = p.after >= 2 ? nil : p
-                        if p.after >= 2 { hitch(p.gap, at: p.at) }
+                        if p.after >= 2 { hitch(p.gap, at: p.at, account: p.account) }
                     } else {
                         pending = nil
                     }
@@ -51,7 +75,7 @@ final class Stutter {
                 let before = recent.count >= 3
                     && zip(recent.dropFirst(), recent).allSatisfy { $0 - $1 <= full }
                 if before && gap > self.period * 5 / 2 && gap <= 250_000_000 {
-                    pending = (gap, vsync, 0)
+                    pending = (gap, vsync, 0, Stutter.account(history, shown: seq, before: prev))
                 }
             }
             recent.append(vsync)
@@ -64,7 +88,7 @@ final class Stutter {
         /// The longest gap of the last five seconds, in ms.
         var worst: Double { Double(gaps.map(\.gap).max() ?? 0) / 1e6 }
 
-        private func hitch(_ gap: UInt64, at: UInt64) {
+        private func hitch(_ gap: UInt64, at: UInt64, account: String) {
             hitches += 1
             last = (gap, at)
             let ms = Double(gap) / 1e6
@@ -73,7 +97,7 @@ final class Stutter {
             // moment later.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [scanout] in
                 let compiled = Stutter.shaderLogChanged(near: at) ? ", a new shader compiled" : ""
-                NSLog("Underlay: hitch on screen %d: %.0f ms, %d frames missed%@", scanout, ms, missed, compiled)
+                NSLog("Underlay: hitch on screen %d: %.0f ms, %d frames missed%@, shown at %.1f: %@", scanout, ms, missed, compiled, ms, account)
             }
         }
     }

@@ -127,7 +127,12 @@ app to get back to macOS, and Ctrl-Opt-Cmd-F shows or hides the frame
 rate and stutter figures (`Stutter.swift`) at the top right. Whether or
 not they show, every hitch, a gap in frames that came at the full rate
 on both sides, goes to the app's log as `hitch on screen N`, marked when
-a shader compile came with it. With the Accessibility permission (asked once,
+a shader compile came with it, and followed by the way of the last five
+frames, in milliseconds after the vsync before the gap: when the guest
+was let go to draw each (`go`, and whether on the vsync timeline or on
+the app's report), when its flush reached `underlayd` (`flush`), when the
+app got it (`got`) and gave it to the layer (`set`). A long `go` to
+`flush` is the guest's time; `flush` to `got` is `underlayd`'s copy. With the Accessibility permission (asked once,
 on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
 Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
 An ad hoc signed build is a new app to macOS each time, so the permission

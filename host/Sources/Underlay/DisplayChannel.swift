@@ -152,7 +152,10 @@ final class DisplayChannel {
                   let (tiles, pacer) = layer(scanout) else { return }
             tiles.show(s.surfaces, index: Int(index), damage: damage)
             let applied = uptimeNs()
-            pacer?.applied(generation: generation, index: index, seq: seq, at: applied)
+            let times = Stutter.Times(
+                released: buf.loadUnaligned(fromByteOffset: 72, as: UInt64.self), why: u32(buf, 80),
+                flush: flush, received: received, applied: applied)
+            pacer?.applied(generation: generation, index: index, seq: seq, times: times)
             if trace.isOn {
                 trace.frame(scanout: scanout, seq: seq, dropped: dropped, flushNs: flush, recvNs: received, appliedNs: applied)
             }

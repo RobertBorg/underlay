@@ -6,7 +6,7 @@ import AppKit
 import QuartzCore
 
 final class Pacer: NSObject {
-    private struct Applied { var generation: UInt32; var index: UInt32; var seq: UInt64; var at: UInt64 }
+    private struct Applied { var generation: UInt32; var index: UInt32; var seq: UInt64; var at: UInt64; var times: Stutter.Times }
 
     let scanout: UInt32
     /// What the guest showed when, for the stutter figures.
@@ -16,6 +16,8 @@ final class Pacer: NSObject {
     /// The two newest frames, newest last.
     private var applied: [Applied] = []
     private var reported: UInt64 = 0
+    /// The newest frames' ways here, shown or not, for a hitch's account.
+    private var history: [(seq: UInt64, times: Stutter.Times)] = []
     private var running = false
     private var idleTicks = 0
     private var link: CADisplayLink?
@@ -38,11 +40,14 @@ final class Pacer: NSObject {
         link = nil
     }
 
-    /// Any thread: a frame was given to the layer at `at` (CLOCK_UPTIME_RAW ns).
-    func applied(generation: UInt32, index: UInt32, seq: UInt64, at: UInt64) {
+    /// Any thread: a frame was given to the layer at `times.applied`
+    /// (CLOCK_UPTIME_RAW ns).
+    func applied(generation: UInt32, index: UInt32, seq: UInt64, times: Stutter.Times) {
         lock.lock()
-        applied.append(Applied(generation: generation, index: index, seq: seq, at: at))
+        applied.append(Applied(generation: generation, index: index, seq: seq, at: times.applied, times: times))
         if applied.count > 2 { applied.removeFirst() }
+        history.append((seq, times))
+        if history.count > 8 { history.removeFirst() }
         let start = !running
         running = true
         lock.unlock()
@@ -74,9 +79,10 @@ final class Pacer: NSObject {
         } else {
             idleTicks = 0
         }
+        let history = self.history
         lock.unlock()
         if let r = report {
-            meter.frame(vsync: vsync, period: UInt64(period))
+            meter.frame(vsync: vsync, period: UInt64(period), seq: r.seq, history: history)
             send(Proto.shown(scanout: scanout, generation: r.generation, index: r.index, periodNs: period, seq: r.seq, hostTime: vsync))
         }
     }

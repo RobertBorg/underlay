@@ -463,8 +463,9 @@ impl Display {
         let damage = s.unsent.take().map_or(damage, |u| u.union(damage));
         s.unsent = Some(damage);
         let rect = [damage.x0, damage.y0, damage.x1 - damage.x0, damage.y1 - damage.y0];
+        let released = self.presents.map_or((0, 0), |p| p.released(id));
         if let Some(sink) = &self.sink {
-            match sink.frame(id, generation, index as u32, dropped, seq, flush_ns, rect) {
+            match sink.frame(id, generation, index as u32, dropped, seq, flush_ns, rect, released) {
                 Ok(true) => {
                     if let Ok(s) = self.scanout(id) {
                         s.unsent = None;
