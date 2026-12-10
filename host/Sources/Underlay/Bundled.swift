@@ -8,6 +8,9 @@
 //   Contents/Resources/disk.img.lzfse     the image, packed by --pack-image
 //   Contents/Resources/repo/              our guest packages, shared read-only
 //                                         as underlay-repo (dist/repo.py)
+//   Contents/Resources/shaders/           Metal shader sources compiled at
+//                                         start, so a new install's first
+//                                         frames find them cached
 //
 // Settings (`defaults write <bundle id> <key> <value>`): cpus, memoryMiB,
 // diskGiB. The disk only ever grows. For development, UNDERLAY_SSH_PORT
@@ -28,6 +31,7 @@ enum Bundled {
     static var icd: URL { contents.appendingPathComponent("Resources/vulkan/kosmickrisp_icd.json") }
     static var packedImage: URL { contents.appendingPathComponent("Resources/disk.img.lzfse") }
     static var repo: URL { contents.appendingPathComponent("Resources/repo") }
+    static var shaderSeeds: URL { contents.appendingPathComponent("Resources/shaders") }
 
     static var support: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -141,6 +145,11 @@ enum Bundled {
                     "--cpus", String(cpus), "--memory", String(memoryMiB)]
         if FileManager.default.fileExists(atPath: repo.appendingPathComponent("underlay.db").path) {
             args += ["--share-ro", "underlay-repo=\(repo.path)"]
+        }
+        // Every shader the guest has needed, compiled again at each start.
+        args += ["--shader-log", support.appendingPathComponent("shaders").path]
+        if FileManager.default.fileExists(atPath: shaderSeeds.path) {
+            args += ["--shader-seed", shaderSeeds.path]
         }
         return args
     }

@@ -1,0 +1,78 @@
+Base: mesa-26.3.1 (fec8830) + 0004
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index 13a8718..ab1ba37 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -13,6 +13,13 @@
+ #include <Metal/MTL4RenderPipeline.h>
+ #include <Metal/MTLDevice.h>
+ 
++#include <CommonCrypto/CommonDigest.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
+ /* Compiler */
+ mtl_compiler *
+ mtl_new_compiler(mtl_device *device)
+@@ -33,6 +40,47 @@ mtl_new_compiler(mtl_device *device)
+    }
+ }
+ 
++static void
++log_library_source(const char *src, MTLCompileOptions *opts)
++{
++   const char *dir = getenv("MESA_KK_SHADER_LOG");
++   if (!dir || !*dir)
++      return;
++
++   size_t len = strlen(src);
++   unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++   CC_SHA256(src, (CC_LONG)len, digest);
++
++   char name[PATH_MAX];
++   int n = snprintf(name, sizeof(name), "%s/", dir);
++   for (unsigned i = 0; i < 16 && n > 0 && n < (int)sizeof(name); i++)
++      n += snprintf(name + n, sizeof(name) - n, "%02x", digest[i]);
++   if (n <= 0 || n >= (int)sizeof(name))
++      return;
++   snprintf(name + n, sizeof(name) - n, "-%lx-%ld-%ld.metal",
++            (unsigned long)opts.languageVersion, (long)opts.mathMode,
++            (long)opts.mathFloatingPointFunctions);
++   if (access(name, F_OK) == 0)
++      return;
++
++   char tmp[PATH_MAX];
++   if (snprintf(tmp, sizeof(tmp), "%s/.shader.XXXXXX", dir) >= (int)sizeof(tmp))
++      return;
++   int fd = mkstemp(tmp);
++   if (fd < 0)
++      return;
++   size_t done = 0;
++   while (done < len) {
++      ssize_t w = write(fd, src + done, len - done);
++      if (w <= 0)
++         break;
++      done += w;
++   }
++   close(fd);
++   if (done != len || rename(tmp, name) != 0)
++      unlink(tmp);
++}
++
+ /* Library */
+ mtl_library *
+ mtl_new_library(mtl_compiler *compiler, const char *src,
+@@ -66,6 +114,8 @@ mtl_new_library(mtl_compiler *compiler, const char *src,
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
++      } else {
++         log_library_source(src, opts);
+       }
+ 
+       return lib;

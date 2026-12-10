@@ -205,6 +205,20 @@ a client's opaque region, in surface coordinates, with the buffer's size in
 pixels, so at scale 2 no client whose buffer has alpha counts as opaque.
 The figures are with that comparison fixed.
 
+A shader the Mac has not compiled before stalls the frame that needs it:
+Metal compiles the MSL that KosmicKrisp generates from the guest's SPIR-V
+the first time it meets it, 10–50 ms for a Chromium page's shaders (118 ms
+before Mesa patch 0004). Metal keeps the result in a cache later processes
+find. KosmicKrisp logs every source it compiles (patch 0005) into a
+directory the app owns, and `underlayd` compiles the whole log at start on
+background threads, before the guest's desktop is up: 206 shaders in 36 ms
+when cached, and after a macOS update empties the cache, the cost moves to
+that start instead of to frames. The bundle can carry a starter log (`-s`)
+gathered with the same Mesa, for a new install. Touring five sites with an
+animation running beside them: 416 cold compiles and frequent stalls on
+the first pass, one 29 ms stall (two new shaders) on the third. A shader
+nothing has met yet still stalls once.
+
 Revisit for the zero-copy path (scanout blobs allocated as IOSurfaces) if
 the blit shows up in the `frames` suite, and for pacing: the guest's flip
 is still completed when the blit is, not when the frame is on the panel.

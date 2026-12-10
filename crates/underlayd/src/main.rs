@@ -12,6 +12,7 @@ mod input;
 mod krun;
 mod mach;
 mod pacing;
+mod shaders;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -58,6 +59,13 @@ struct Args {
     /// Network through a vfkit-style unixgram socket (gvproxy -listen-vfkit).
     #[arg(long)]
     net: Option<PathBuf>,
+    /// Where KosmicKrisp logs the shaders it compiles; compiled again at
+    /// start so Metal's cache has them before the guest asks (shaders.rs).
+    #[arg(long)]
+    shader_log: Option<PathBuf>,
+    /// More shader sources to compile at start, as the log holds them.
+    #[arg(long = "shader-seed")]
+    shader_seeds: Vec<PathBuf>,
     /// Shares a host directory as virtiofs: TAG=PATH.
     #[arg(long = "share")]
     shares: Vec<String>,
@@ -165,6 +173,9 @@ fn main() -> Result<()> {
     // SAFETY: still single-threaded; the Vulkan loader reads this when
     // virglrenderer starts, after krun_start_enter.
     unsafe { std::env::set_var("VK_DRIVER_FILES", &icd) };
+    if let Some(log) = &args.shader_log {
+        shaders::start(log, &args.shader_seeds);
+    }
 
     // The app's end of things first: if it is gone there is nothing to show.
     let sink = args.display_service.as_deref().map(mach::Sink::look_up).transpose()?;

@@ -1,0 +1,35 @@
+Base: mesa-26.3.1 (fec8830)
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index f0f6a61..13a8718 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -45,16 +45,24 @@ mtl_new_library(mtl_compiler *compiler, const char *src,
+       NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
+ 
+       MTLCompileOptions *opts = [[MTLCompileOptions new] autorelease];
+-      opts.languageVersion = (MTLLanguageVersion)msl_version;
+       opts.mathMode = (MTLMathMode)math_mode;
+       opts.mathFloatingPointFunctions = (MTLMathFloatingPointFunctions)math_fp_fns;
+ 
+       MTL4LibraryDescriptor *desc = [[MTL4LibraryDescriptor new] autorelease];
+       desc.source = ns_src;
+-      desc.options = opts;
+ 
+       NSError *error;
+-      id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
++      id<MTLLibrary> lib = nil;
++      if (msl_version > MTL_LANGUAGE_VERSION_4_0) {
++         opts.languageVersion = (MTLLanguageVersion)MTL_LANGUAGE_VERSION_4_0;
++         desc.options = opts;
++         lib = [comp newLibraryWithDescriptor:desc error:&error];
++      }
++      if (lib == nil) {
++         opts.languageVersion = (MTLLanguageVersion)msl_version;
++         desc.options = opts;
++         lib = [comp newLibraryWithDescriptor:desc error:&error];
++      }
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);

@@ -1,21 +1,24 @@
 #!/bin/bash
 # Assembles Underlay.app: the app, underlayd and gvproxy as helpers, the
 # vendored libraries with every non-system library they load, the Vulkan
-# driver's manifest, the guest image packed for first run, and our guest
-# packages as a pacman repository the guest updates from. Signed ad hoc; a
-# release signs again with a Developer ID.
+# driver's manifest, the guest image packed for first run, our guest
+# packages as a pacman repository the guest updates from, and Metal shader
+# sources to compile at start. Signed ad hoc; a release signs again with a
+# Developer ID.
 #
-#   dist/bundle.sh [-i disk.img] [-p packages-dir] [-o target/Underlay.app]
+#   dist/bundle.sh [-i disk.img] [-p packages-dir] [-s shaders-dir] [-o target/Underlay.app]
 #
 # Run vendor/build.sh and dist/dev-build.sh first. Without -i the bundle
 # has no image and only runs with arguments; without -p the guest keeps the
-# packages it has.
+# packages it has. -s takes a shader log (underlayd --shader-log) gathered
+# with the same Mesa; without it a new install compiles shaders as it
+# meets them.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=$root/target/vendor/prefix
-image= packages= app=$root/target/Underlay.app
-while getopts i:p:o: o; do
-    case $o in i) image=$OPTARG ;; p) packages=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
+image= packages= shaders= app=$root/target/Underlay.app
+while getopts i:p:s:o: o; do
+    case $o in i) image=$OPTARG ;; p) packages=$OPTARG ;; s) shaders=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
 done
 
 rm -rf "$app"
@@ -127,6 +130,12 @@ fi
 if [ -n "$packages" ]; then
     echo "repository from $packages"
     python3 "$root/dist/repo.py" "$c/Resources/repo" "$packages"/*.pkg.tar.*
+fi
+
+if [ -n "$shaders" ]; then
+    mkdir -p "$c/Resources/shaders"
+    cp "$shaders"/*.metal "$c/Resources/shaders/"
+    echo "$(ls "$c/Resources/shaders" | wc -l | tr -d ' ') shaders to compile at start"
 fi
 
 for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy"; do
