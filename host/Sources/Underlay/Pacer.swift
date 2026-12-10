@@ -27,9 +27,19 @@ final class Pacer: NSObject {
         self.meter = Stutter.Meter(scanout: scanout)
         self.send = send
         super.init()
+        attach(to: view)
+    }
+
+    /// Main thread. A display link of the view's, in place of any before:
+    /// one whose window was taken off screen does not tick again when the
+    /// window comes back.
+    func attach(to view: NSView) {
+        link?.invalidate()
         let link = view.displayLink(target: self, selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
-        link.isPaused = true
+        lock.lock()
+        link.isPaused = !running
+        lock.unlock()
         link.add(to: .main, forMode: .common)
         self.link = link
     }

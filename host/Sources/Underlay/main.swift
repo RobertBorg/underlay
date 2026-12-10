@@ -19,6 +19,8 @@ struct Options {
     var background = false
     /// Run from the bundle: disk, network and settings are the app's own.
     var bundled = false
+    /// Write pictures of the app's own windows here and exit (Snapshots.swift).
+    var snapshots: String?
 
     static func parse(_ args: [String]) -> Options {
         var o = Options()
@@ -34,6 +36,7 @@ struct Options {
             case "--windowed": o.windowed = true
             case "--onboarding": o.onboarding = true
             case "--background": o.background = true
+            case "--ui-snapshots": o.snapshots = it.next()
             case "--pack-image":
                 guard let src = it.next(), let dst = it.next() else { break }
                 do {
@@ -49,6 +52,7 @@ struct Options {
                 exit(2)
             }
         }
+        if o.snapshots != nil { return o }
         if o.underlayd.isEmpty {
             FileHandle.standardError.write("usage: Underlay --underlayd PATH [--windowed] -- [underlayd arguments]\n".data(using: .utf8)!)
             exit(2)
@@ -89,6 +93,20 @@ final class App: NSObject, NSApplicationDelegate {
     var display: DisplayChannel!
     var frames = 0
     let framesLock = NSLock()
+    /// The app's own interface (Interface.swift).
+    var statusItem: NSStatusItem?
+    var remote: Remote?
+    var hotKey: HotKey?
+    var settings: SettingsWindow?
+    var escape: EscapeOverlay?
+    var escapeTimer: Timer?
+    /// The guest's screens are put away for the settings window.
+    var away = false
+    var settingsFromLinux = false
+    /// The guest is shutting down to be started again.
+    var restarting = false
+    var bootedAt = Date()
+    var bootedWith: MachineSettings?
     var usr1: DispatchSourceSignal?
     var usr2: DispatchSourceSignal?
     var term: DispatchSourceSignal?
@@ -96,10 +114,14 @@ final class App: NSObject, NSApplicationDelegate {
     init(options: Options) { self.options = options }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        remote = Remote(app: self)
+        if let dir = options.snapshots { return Snapshots.run(to: URL(fileURLWithPath: dir)) }
         let firstRun = options.bundled && !FileManager.default.fileExists(atPath: Bundled.disk.path)
         guard options.onboarding || firstRun else { return launch() }
         NSApp.setActivationPolicy(.regular)
-        onboarding = Onboarding { [weak self] account in
+        installMainMenu(true, guest: false)
+        let prepare: Onboarding.Prepare? = options.bundled ? { try Bundled.prepareDisk(progress: $0) } : nil
+        onboarding = Onboarding(prepare: prepare) { [weak self] account in
             // The window offered the permission; do not ask again.
             UserDefaults.standard.set(true, forKey: "askedAccessibility")
             self?.firstAccount = account
@@ -115,6 +137,14 @@ final class App: NSObject, NSApplicationDelegate {
     var firstAccount: FirstAccount?
 
     func launch() {
+        installMainMenu(false)
+        setupStatusItem()
+        InputTranslator.onModifiers = { [weak self] in self?.modifiers($0) }
+        hotKey = HotKey { [weak self] in
+            guard let self else { return }
+            // In front with the guest showing: to macOS. Else: to Linux.
+            if NSApp.isActive, !away { hideEscape(); NSApp.hide(nil) } else { goToLinux() }
+        }
         do {
             display = try DisplayChannel()
         } catch {
@@ -139,7 +169,7 @@ final class App: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         if !options.windowed {
             // Nothing of macOS shows while the guest is in front.
-            NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+            NSApp.presentationOptions = App.guestPresentation
         }
         if !options.background { NSApp.activate() }
         syncScreens(initial: true)
@@ -153,18 +183,19 @@ final class App: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.windows.values.forEach { $0.view.input.releaseAll() }
+            self?.hideEscape()
             self?.releasePointer()
-            self?.clipboard.leaving()
+            if self?.away == false { self?.clipboard.leaving() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            self?.takePointer()
-            self?.sendClipboard()
+            self?.cameBack()
         }
         // The guest's counter stopped while the Mac slept; its agent sets
         // the clock again.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                           object: nil, queue: .main) { [weak self] _ in
+            self?.sleep.manual = false
             self?.control.send(Proto.wake())
         }
         sleep.onWillSleep = { [weak self] in self?.control.send(Proto.sleep()) }
@@ -228,6 +259,9 @@ final class App: NSObject, NSApplicationDelegate {
         } catch {
             fail("\(error.localizedDescription)")
         }
+        bootedAt = Date()
+        bootedWith = MachineSettings()
+        settings?.model.booted = bootedWith
         // underlayd's exit, not the socket closing, ends or restarts a boot.
         control.serve(onOpen: { [weak self] in
             self?.sendNotches()
@@ -282,7 +316,10 @@ final class App: NSObject, NSApplicationDelegate {
             NSLog("Underlay: underlayd exited with %d", proc.terminationStatus)
             DispatchQueue.main.async {
                 guard let self else { return }
-                if proc.terminationReason == .exit, proc.terminationStatus == Proto.resetExitCode,
+                if self.restarting, !self.stopping {
+                    self.restarting = false
+                    self.reboot()
+                } else if proc.terminationReason == .exit, proc.terminationStatus == Proto.resetExitCode,
                    !self.stopping {
                     self.reboot()
                 } else if proc.terminationReason == .exit, proc.terminationStatus == Proto.diskInUseExitCode {
@@ -351,6 +388,11 @@ final class App: NSObject, NSApplicationDelegate {
             control.send(Proto.displays(changes))
             sendNotches()
         }
+        guard !away else {
+            // Screens that came while the settings show wait with the rest.
+            windows.values.forEach { $0.orderOut(nil) }
+            return
+        }
         windows.values.first { $0.screen == NSScreen.main }?.makeKey()
         if NSApp.isActive { takePointer() }
     }
@@ -369,7 +411,9 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func takePointer() {
-        guard !options.windowed, !capture.on,
+        // Not while the settings show: the pointer is macOS's then, whatever
+        // else (a change of screens, the menu bar coming back) asks.
+        guard !options.windowed, !away, !capture.on,
               let w = (NSApp.keyWindow as? ScreenWindow) ?? windows.values.first, let screen = w.screen else { return }
         capture.begin(park: globalPoint(parkingPlace(on: screen)))
         windows.values.forEach { $0.view.overlay.show(true); $0.view.refreshCursor() }
@@ -465,19 +509,39 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// The app's own shortcuts, Ctrl-Opt-Cmd with: Q shuts the guest down
-    /// and quits, H hides Underlay to get back to macOS, F shows or hides
-    /// the stutter figures, T starts and ends a frame trace.
+    /// and quits (again: stops it at once), H hides Underlay to get back to
+    /// macOS, comma opens the settings, S suspends the guest, R restarts
+    /// it, F shows or hides the stutter figures, T starts and ends a frame
+    /// trace.
     func chord(_ e: NSEvent) -> Bool {
         guard e.modifierFlags.isSuperset(of: [.control, .option, .command]) else { return false }
+        // The list of these has done its work, or was not wanted.
+        escapeTimer?.invalidate()
+        escapeTimer = nil
+        let ours: Set<UInt16> = [0x0C, 0x04, 0x2B, 0x01, 0x0F, 0x03, 0x11]
+        guard ours.contains(e.keyCode) else { return false }
+        // A held chord repeats; one press is one act.
+        guard !e.isARepeat else { return true }
         switch e.keyCode {
         case 0x0C:
-            stop()
+            if stopping {
+                NSLog("Underlay: stopping the guest at once")
+                vm?.terminate()
+            } else {
+                stop()
+            }
+            hideEscape()
         case 0x04:
+            hideEscape()
             NSApp.hide(nil)
+        case 0x2B:
+            showSettings()
+        case 0x01:
+            suspendGuest()
+        case 0x0F:
+            restartGuest()
         case 0x03:
-            let on = !UserDefaults.standard.bool(forKey: "hud")
-            UserDefaults.standard.set(on, forKey: "hud")
-            for slot in windows.keys { showHUD(slot) }
+            toggleHUD()
         case 0x11:
             toggleTrace()
         default:
@@ -529,6 +593,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     func stop() {
         stopping = true
+        restarting = false
         control.send(Proto.stop())
         // Give the guest time to power off, then make sure.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.vm?.terminate() }
@@ -567,6 +632,7 @@ final class App: NSObject, NSApplicationDelegate {
     func vmFailed(_ proc: Process) {
         let how = proc.terminationReason == .exit ? "exit code \(proc.terminationStatus)" : "signal \(proc.terminationStatus)"
         NSLog("Underlay: the guest stopped by itself (%@)", how)
+        hideEscape()
         releasePointer()
         NSApp.presentationOptions = []
         let alert = NSAlert()
@@ -584,7 +650,7 @@ final class App: NSObject, NSApplicationDelegate {
         NSApp.activate()
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            if !options.windowed { NSApp.presentationOptions = [.hideDock, .hideMenuBar] }
+            if !options.windowed, !away { NSApp.presentationOptions = App.guestPresentation }
             reboot()
         case .alertThirdButtonReturn:
             NSWorkspace.shared.activateFileViewerSelecting([Bundled.underlaydLog, Bundled.consoleLog])
@@ -600,6 +666,12 @@ final class App: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
+    /// A click on the Dock's icon while the settings show: back to Linux.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if away { goToLinux() }
+        return true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let vm, vm.isRunning else { return .terminateNow }
         stop()
@@ -608,6 +680,13 @@ final class App: NSObject, NSApplicationDelegate {
 }
 
 let options = Options.parse(CommandLine.arguments)
+if options.bundled {
+    // What the app says of itself, beside underlayd's and the console's
+    // logs: opened from the Finder it has nowhere else to say it.
+    let log = Bundled.underlaydLog.deletingLastPathComponent().appendingPathComponent("app.log")
+    try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+    freopen(log.path, "w", stderr)
+}
 let app = NSApplication.shared
 let delegate = App(options: options)
 app.delegate = delegate

@@ -1,0 +1,373 @@
+// The settings window: the machine (processors, memory, disk), what the Mac
+// shares with Linux (folders, the clipboard), what Linux follows the Mac in,
+// the keys and permissions, and the logs. It is a window of macOS's side:
+// the guest's screens are put away while it shows (App.showSettings).
+import AppKit
+import AVFoundation
+import SwiftUI
+
+/// What the guest was started with, to say when a change waits for a restart.
+struct MachineSettings: Equatable {
+    var cpus = Bundled.cpus
+    var memoryMiB = Bundled.memoryMiB
+    var diskBytes = Bundled.diskBytes
+    var shares = Config.shares
+}
+
+final class SettingsModel: ObservableObject {
+    private let d = UserDefaults.standard
+
+    @Published var cpus: Double { didSet { d.set(Int(cpus), forKey: "cpus") } }
+    @Published var memoryGB: Double { didSet { d.set(Int(memoryGB) * 1024, forKey: "memoryMiB") } }
+    @Published var diskGB: Int { didSet { d.set(diskGB, forKey: "diskGiB") } }
+    @Published var shares: [SharedFolder] { didSet { Config.shares = shares } }
+    @Published var clipToLinux: Bool { didSet { Config.clipboardToLinux = clipToLinux } }
+    @Published var clipToMac: Bool { didSet { Config.clipboardToMac = clipToMac } }
+    @Published var followTimeZone: Bool { didSet { d.set(followTimeZone, forKey: "followTimeZone"); onPrefs() } }
+    @Published var followScrolling: Bool { didSet { d.set(followScrolling, forKey: "followScrolling"); onPrefs() } }
+    @Published var guestSleepsMac: Bool { didSet { d.set(guestSleepsMac, forKey: "guestSleepsMac") } }
+    @Published var hud: Bool { didSet { d.set(hud, forKey: "hud"); onHUD() } }
+    @Published var startAtLogin: Bool { didSet { if startAtLogin != Config.startAtLogin { Config.startAtLogin = startAtLogin } } }
+
+    @Published var keysAllowed = Permissions.keys
+    @Published var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+    @Published var diskUsed = Config.diskUsedBytes
+    /// What the running guest has; nil when none runs.
+    @Published var booted: MachineSettings?
+    @Published var tab = 0
+
+    let minDiskGB: Int
+    let maxCPUs = ProcessInfo.processInfo.activeProcessorCount
+    let maxMemoryGB = Int(ProcessInfo.processInfo.physicalMemory >> 30)
+
+    var onPrefs: () -> Void = {}
+    var onHUD: () -> Void = {}
+    var onRestart: () -> Void = {}
+    var onLogs: () -> Void = {}
+
+    init() {
+        let flag = { (key: String, value: Bool) in UserDefaults.standard.object(forKey: key) as? Bool ?? value }
+        cpus = Double(Bundled.cpus)
+        memoryGB = Double(max(1, Bundled.memoryMiB / 1024))
+        let disk = Int(Bundled.diskBytes >> 30)
+        let size = (try? FileManager.default.attributesOfItem(atPath: Bundled.disk.path)[.size] as? NSNumber)?.intValue ?? 0
+        // The disk only grows: never offer less than it is.
+        minDiskGB = max(16, (size + (1 << 30) - 1) >> 30)
+        diskGB = max(disk, minDiskGB)
+        shares = Config.shares
+        clipToLinux = Config.clipboardToLinux
+        clipToMac = Config.clipboardToMac
+        followTimeZone = flag("followTimeZone", true)
+        followScrolling = flag("followScrolling", true)
+        guestSleepsMac = SleepWatch.guestSleepsMac
+        hud = d.bool(forKey: "hud")
+        startAtLogin = Config.startAtLogin
+    }
+
+    var machine: MachineSettings {
+        MachineSettings(cpus: Int(cpus), memoryMiB: Int(memoryGB) * 1024, diskBytes: UInt64(diskGB) << 30, shares: shares)
+    }
+
+    var needsRestart: Bool { booted.map { $0 != machine } ?? false }
+
+    /// Once a second while the window shows. Only what changed is set:
+    /// setting a published value redraws the window whether or not it
+    /// differs.
+    func refresh() {
+        let keys = Permissions.keys
+        if keys != keysAllowed { keysAllowed = keys }
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+        if mic != microphone { microphone = mic }
+        let used = Config.diskUsedBytes
+        if used != diskUsed { diskUsed = used }
+        let h = d.bool(forKey: "hud")
+        if h != hud { hud = h }
+    }
+
+    func addFolder(in window: NSWindow?) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Share"
+        panel.message = "Choose folders for Linux to see under /mnt/mac."
+        let add = { [weak self] (r: NSApplication.ModalResponse) in
+            guard r == .OK, let self else { return }
+            for url in panel.urls { Config.share(url, readOnly: false) }
+            self.shares = Config.shares
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: add) } else { add(panel.runModal()) }
+    }
+}
+
+private struct RestartNote: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        if model.needsRestart {
+            Section {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("Changes apply at the next start")
+                        Text("Linux is running with the earlier settings.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Restart Linux") { model.onRestart() }
+                }
+            }
+        }
+    }
+}
+
+private struct MachineTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent {
+                    Slider(value: $model.cpus, in: 1...Double(model.maxCPUs), step: 1).frame(width: 220)
+                    Text("\(Int(model.cpus))").monospacedDigit().frame(width: 44, alignment: .trailing)
+                } label: {
+                    Text("Processors")
+                    Text("Of \(model.maxCPUs) on this Mac")
+                }
+                LabeledContent {
+                    Slider(value: $model.memoryGB, in: 2...Double(max(4, model.maxMemoryGB - 2)), step: 1).frame(width: 220)
+                    Text("\(Int(model.memoryGB)) GB").monospacedDigit().frame(width: 44, alignment: .trailing)
+                } label: {
+                    Text("Memory")
+                    Text("Of \(model.maxMemoryGB) GB. Linux takes it as it needs it.")
+                }
+                LabeledContent {
+                    Stepper("\(model.diskGB) GB", value: $model.diskGB, in: model.minDiskGB...4096, step: 16)
+                } label: {
+                    Text("Disk")
+                    Text("\(Config.gigabytes(model.diskUsed)) used on the Mac. It can grow, not shrink.")
+                }
+            }
+            Section {
+                Toggle("Open Underlay when I log in", isOn: $model.startAtLogin)
+            }
+            RestartNote(model: model)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct SharingTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
+                if model.shares.isEmpty {
+                    Text("No folders are shared. Linux sees nothing of the Mac's files.").foregroundStyle(.secondary)
+                }
+                ForEach($model.shares) { $share in
+                    HStack {
+                        Image(systemName: "folder")
+                        VStack(alignment: .leading) {
+                            Text((share.path as NSString).abbreviatingWithTildeInPath)
+                            Text("/mnt/mac/\(share.name)").font(.callout.monospaced()).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $share.readOnly) {
+                            Text("Read and write").tag(false)
+                            Text("Read only").tag(true)
+                        }
+                        .labelsHidden().frame(width: 140)
+                        Button {
+                            model.shares.removeAll { $0.path == share.path }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).help("Stop sharing this folder")
+                    }
+                }
+                Button("Add Folder…") { model.addFolder(in: NSApp.keyWindow) }
+            } header: {
+                Text("Folders")
+            } footer: {
+                Text("Files in a shared folder belong to whoever opens them in Linux. macOS may ask before Linux first reads Desktop, Documents or Downloads.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Clipboard") {
+                Toggle("What I copy on the Mac can be pasted in Linux", isOn: $model.clipToLinux)
+                Toggle("What I copy in Linux can be pasted on the Mac", isOn: $model.clipToMac)
+            }
+            RestartNote(model: model)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct FollowsTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $model.followTimeZone) {
+                    Text("Time zone")
+                    Text("Linux's clock moves with the Mac's when you travel.")
+                }
+                Toggle(isOn: $model.followScrolling) {
+                    Text("Scroll direction")
+                    Text("Natural scrolling as set in System Settings.")
+                }
+                Toggle(isOn: $model.guestSleepsMac) {
+                    Text("Sleep")
+                    Text("Suspending in Linux puts the Mac to sleep. The Mac's own sleep always suspends Linux first.")
+                }
+            } footer: {
+                Text("Battery, displays and the trackpad's size always come from the Mac.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct KeysTab: View {
+    @ObservedObject var model: SettingsModel
+
+    private func key(_ chord: String, _ what: String) -> some View {
+        LabeledContent(what) { Chord(key: chord) }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                key("H", "Back to macOS, and back to Linux")
+                key(",", "Settings")
+                key("S", "Suspend Linux")
+                key("R", "Restart Linux")
+                key("Q", "Shut Linux down and quit")
+                key("F", "Frame rate and stutter")
+            } header: {
+                Text("Keys that stay with Underlay")
+            } footer: {
+                Text("Every other key goes to Linux. Hold ⌃⌥⌘ for a moment to see this list over Linux.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Permissions") {
+                LabeledContent {
+                    if model.keysAllowed {
+                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else {
+                        Button("Allow") { Permissions.askKeys() }
+                    }
+                } label: {
+                    Text("System shortcuts")
+                    Text("Sends ⌘Tab, ⌘Space and Mission Control's keys to Linux. macOS calls this Accessibility.")
+                }
+                LabeledContent {
+                    switch model.microphone {
+                    case .authorized:
+                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .notDetermined:
+                        Button("Allow") {
+                            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                                DispatchQueue.main.async { model.refresh() }
+                            }
+                        }
+                    default:
+                        Button("Open System Settings") { Permissions.openMicrophoneSettings() }
+                    }
+                } label: {
+                    Text("Microphone")
+                    Text("For Linux apps that record.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct AdvancedTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $model.hud) {
+                    Text("Frame statistics")
+                    Text("Frame rate and stutter in a corner of the screen.")
+                }
+            }
+            Section {
+                LabeledContent {
+                    Button("Show in Finder") { model.onLogs() }
+                } label: {
+                    Text("Logs")
+                    Text("Linux's console and the virtual machine's own log.")
+                }
+                LabeledContent {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundled.disk]) }
+                } label: {
+                    Text("Disk")
+                    Text((Bundled.disk.path as NSString).abbreviatingWithTildeInPath)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct SettingsView: View {
+    @ObservedObject var model: SettingsModel
+    private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        // A row of segments rather than TabView's own tabs, which a plain
+        // window's toolbar folds away when it runs short of room.
+        VStack(spacing: 0) {
+            Picker("", selection: $model.tab) {
+                Text("Machine").tag(0)
+                Text("Sharing").tag(1)
+                Text("Follows the Mac").tag(2)
+                Text("Keys").tag(3)
+                Text("Advanced").tag(4)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            // A width of its own: left to the page under it, the row grew
+            // and shrank with every tab and every refresh.
+            .frame(width: 580).padding(.top, 14)
+            switch model.tab {
+            case 0: MachineTab(model: model)
+            case 1: SharingTab(model: model)
+            case 2: FollowsTab(model: model)
+            case 3: KeysTab(model: model)
+            default: AdvancedTab(model: model)
+            }
+        }
+        .frame(width: 620, height: 560, alignment: .top)
+        .tint(Brand.accent)
+        .onReceive(tick) { _ in model.refresh() }
+    }
+}
+
+final class SettingsWindow: NSObject, NSWindowDelegate {
+    let model = SettingsModel()
+    let window: NSWindow
+    var onClose: () -> Void = {}
+
+    override init() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "Underlay Settings"
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+        window.delegate = self
+        window.center()
+    }
+
+    var isVisible: Bool { window.isVisible }
+
+    func show() {
+        model.refresh()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) { onClose() }
+}

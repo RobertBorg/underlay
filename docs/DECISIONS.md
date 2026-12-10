@@ -418,7 +418,8 @@ compositor that has it (Hyprland, sway, niri, KDE) and needs no setup;
 GNOME, which has neither, gets no clipboard. Copies cross in chunks under
 the protocol's frame size, up to 32 MiB.
 
-`defaults write <bundle id> clipboard -bool NO` turns it off.
+Each direction has a switch in the settings; `defaults write <bundle id>
+clipboard -bool NO` turns both off.
 
 ## 15. Suspend is logind's; the sleep is the Mac's
 
@@ -449,3 +450,35 @@ that listen for that signal and gives the guest's own suspend nothing.
 The guest can put the Mac to sleep with this, at most twice a minute; a
 setting turns it off. Revisit if the VMM learns to bring virtio devices
 back from a real suspend.
+
+## 16. The first run offers a desktop; the image still has none
+
+*2026-12-10*
+
+A bare Arch console is the right image and the wrong first minute: sound
+needs a server, a desktop's network settings need NetworkManager, and a
+desktop installed by hand found neither. The first run now asks which
+desktop to set up, KDE Plasma, Hyprland, GNOME or none, and the guest
+installs it on its first boot from Arch's repositories, with a sound
+server, NetworkManager, fonts and a browser whichever it is.
+
+The image stays as it was. Baking one desktop in would choose for
+everyone and age with the image; baking three in would triple it. What is
+installed at first boot is current, and costs a gigabyte or two of
+download and a few minutes once.
+
+Each desktop gets a starting configuration only where its own defaults
+do not fit this machine or leave nothing to start from: all of Hyprland's
+(it ships no bar, launcher or terminal binding worth keeping), and the
+trackpad's behaviour for the other two. The files are written once into
+the account's home, never over one that is there, and are not touched by
+an update: they are the user's from the first login.
+
+This narrows decision 3 without undoing it. The platform still offers
+only what any Linux laptop does and no part of it depends on a shell;
+`setup-desktop` is a convenience that names three of them, and removing
+it changes nothing else. Plasma and Hyprland start from the login shell
+on the first console, with no display manager: the account is already
+logged in there, and one less service stands between the boot and the
+desktop. GNOME gets GDM, because its shell will not start in a session
+that logind does not count as graphical.

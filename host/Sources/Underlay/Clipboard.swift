@@ -4,17 +4,12 @@
 // goes on the Mac's pasteboard when the user leaves. So each side sees the
 // other's copy at the moment the user crosses over, and nothing crosses
 // while they stay. One representation per copy: PNG if there is a picture,
-// else UTF-8 text. `defaults write <bundle id> clipboard -bool NO` turns it
-// off.
+// else UTF-8 text. Each direction has a switch in the settings (Config.swift).
 import AppKit
 
 final class Clipboard {
     static let text = "text/plain;charset=utf-8"
     static let png = "image/png"
-
-    static var enabled: Bool {
-        UserDefaults.standard.object(forKey: "clipboard") as? Bool ?? true
-    }
 
     private let lock = NSLock()
     private var pending: (serial: UInt32, mime: String, data: Data, total: Int)?
@@ -31,7 +26,7 @@ final class Clipboard {
     /// The Mac's copy as chunk frames, if the pasteboard changed since the
     /// guest last saw it.
     func comingIn() -> [Data] {
-        guard Clipboard.enabled else { return [] }
+        guard Config.clipboardToLinux else { return [] }
         let pb = NSPasteboard.general
         guard pb.changeCount != seen else { return [] }
         seen = pb.changeCount
@@ -58,7 +53,7 @@ final class Clipboard {
         let copy = guestCopy
         guestCopy = nil
         lock.unlock()
-        guard Clipboard.enabled, let (mime, data) = copy else { return }
+        guard Config.clipboardToMac, let (mime, data) = copy else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         if mime == Clipboard.png {

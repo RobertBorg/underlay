@@ -31,6 +31,12 @@ account, the Mac's sleep); the host ignores any other message from the guest.
   app bundle. The guest's pacman takes them without signatures
   (`SigLevel = Optional TrustAll`): the guest trusts its host anyway, and
   the bundle is signed as a whole. The guest cannot write to the share.
+- The folders of the Mac's the user picked in the settings or the first
+  run, as virtio-fs shares mounted under `/mnt/mac`; none unless picked.
+  Root in the guest can do in a writable share whatever the Mac's user
+  can, and no more: `underlayd` runs as that user, and macOS still asks
+  before it first reads Desktop, Documents or Downloads. A share can be
+  read-only, which `underlayd` enforces, not the guest.
 - Its first account, asked for by the app's first run. The password
   crosses once: in memory from the app through `underlayd` (which drops
   it once sent, and never logs it) to the agent, which writes it to a

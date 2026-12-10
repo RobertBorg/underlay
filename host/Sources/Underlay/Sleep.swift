@@ -25,6 +25,9 @@ final class SleepWatch {
     /// The sleep the Mac waits with for the guest, as IOKit names it.
     private var pending: Int?
     private var lastAsked = Date.distantPast
+    /// The app suspended the guest itself (its menu's Suspend): the Mac
+    /// stays awake, and the guest stays suspended until the app wakes it.
+    var manual = false
 
     /// How long the Mac waits for the guest's suspend; macOS allows 30 s.
     static let patience = 8.0
@@ -57,6 +60,8 @@ final class SleepWatch {
         case Self.canSleep:
             IOAllowPowerChange(root, id)
         case Self.willSleep:
+            // Suspended already, at the app's word: nothing to wait for.
+            if manual { IOAllowPowerChange(root, id); return }
             pending = id
             NSLog("Underlay: the Mac is going to sleep; suspending the guest")
             onWillSleep()
@@ -81,6 +86,10 @@ final class SleepWatch {
         if pending != nil {
             NSLog("Underlay: the guest is suspended; the Mac sleeps")
             allow()
+            return
+        }
+        if manual {
+            NSLog("Underlay: the guest is suspended; the Mac stays awake")
             return
         }
         // By itself. Not more than twice a minute, whatever the guest does.

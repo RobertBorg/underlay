@@ -54,8 +54,9 @@ crates build for `aarch64-unknown-linux-gnu`.
 | `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` | |
 | `docs/` | The documents | |
 
-The guest is stock Arch Linux ARM with our kernel and `underlay-guest`;
-what desktop runs on it is the user's, not this repository's.
+The guest is stock Arch Linux ARM with our kernel and `underlay-guest`.
+The image has no desktop; the first run offers to set one up (see First
+run), and what runs after that is the user's.
 
 ## The guest image
 
@@ -110,22 +111,52 @@ unpacks the image on first run into
 to its set size, starts `gvproxy` with no port forwards and boots the disk.
 The guest's serial console goes to `~/Library/Logs/Underlay/console.log`.
 
-Settings, with `defaults write io.github.seg6.underlay KEY -int N`: `cpus`
-(default: all but two), `memoryMiB` (half the Mac's memory), `diskGiB`
-(128; the disk only grows). `UNDERLAY_SSH_PORT=2222` in the environment
+Settings are in the app's settings window (`Settings.swift`, kept in the
+app's defaults by `Config.swift`), or `defaults write
+io.github.seg6.underlay KEY -int N`: `cpus` (default: all but two),
+`memoryMiB` (half the Mac's memory), `diskGiB` (128; the disk only
+grows). Those and the shared folders are read when the guest starts; the
+window says when a change waits for a restart. `UNDERLAY_SSH_PORT=2222` in the environment
 forwards that port to the guest's SSH, for development: images built
 with a key have sshd on; the shipped image, like a fresh Arch install,
 has it off until the user enables it.
 
 On first boot the guest asks for a user name, a password and a time zone
 on the console; that user can use sudo, and root stays locked. Nothing
-else is installed: no desktop, no display manager.
+else is in the image: no desktop, no display manager.
 
-Every key goes to the guest, Cmd-Q included. The app keeps four chords:
-Ctrl-Opt-Cmd-Q shuts the guest down and quits, Ctrl-Opt-Cmd-H hides the
-app to get back to macOS, Ctrl-Opt-Cmd-T starts a frame trace and ends it
-(a sound marks each; see the harness), and Ctrl-Opt-Cmd-F shows or hides
-the frame rate and stutter figures (`Stutter.swift`) at the top right. Whether or
+Every key goes to the guest, Cmd-Q included. The app keeps a few chords:
+Ctrl-Opt-Cmd-Q shuts the guest down and quits (pressed again while it
+shuts down, stops it at once), Ctrl-Opt-Cmd-H hides the app to get back
+to macOS, Ctrl-Opt-Cmd-comma opens the settings, Ctrl-Opt-Cmd-S suspends
+the guest and leaves for macOS (coming back wakes it), Ctrl-Opt-Cmd-R
+restarts it with the settings as they are, Ctrl-Opt-Cmd-T starts a frame
+trace and ends it (a sound marks each; see the harness), and
+Ctrl-Opt-Cmd-F shows or hides the frame rate and stutter figures
+(`Stutter.swift`) at the top right. Holding Ctrl-Opt-Cmd alone for a
+moment shows the list over the guest. While macOS is in front the same
+acts are in the app's menu bar item (`Interface.swift`); the settings
+window is macOS's side too, so the guest's screens are put away while it
+shows and come back when it closes.
+
+`Underlay --ui-snapshots DIR` writes pictures of the first run's pages,
+the settings' tabs and the list of keys and exits, with no guest
+(`Snapshots.swift`). `UNDERLAY_UI=FIFO` takes the same acts as lines
+written to a FIFO, and fills in the first run's window, for testing an
+install from a script (`Remote.swift`).
+
+## Shared folders
+
+The settings' Sharing tab (and the first run) picks folders of the Mac's
+for the guest; each becomes a virtio-fs device tagged `mac-NAME`, and
+underlay-guest's `underlay-shares.service` mounts every such tag at
+`/mnt/mac/NAME` at boot. The set is fixed for a boot. Shares use
+libkrun's simplified permissions: a file belongs to whoever looks at it
+and has the modes it has on the Mac, so the guest's user writes where the
+Mac's user can and nothing about Linux ownership is kept in extended
+attributes. A share can be read-only.
+
+Whether or
 not they show, every hitch, a gap in frames that came at the full rate
 on both sides, goes to the app's log as `hitch on screen N`, marked when
 a shader compile came with it, and followed by the way of the last five
@@ -216,13 +247,32 @@ access, and records silence if it is denied.
 ## First run
 
 With no disk yet, the bundled app first shows a window: what Underlay
-is, the Linux account to make, the Accessibility and microphone
-permissions, and the app's keys (`Onboarding.swift`). The account goes to
+is, the Linux account to make, a desktop to set up, the Accessibility and microphone
+permissions (with what to do in System Settings while that is open, and a
+tick once macOS has it), the folders and clipboard to share, the app's
+keys, and then the unpacking of the disk with its progress
+(`Onboarding.swift`). The account goes to
 the guest's agent once it connects, and `firstboot` (underlay-guest) makes
 it before the console's login prompt, logging it in on tty1 if asked; a
 guest whose app sends no account asks on the console instead.
 `Underlay --onboarding --underlayd ...` shows the window in a
 development run.
+
+The desktop chosen there (KDE Plasma, Hyprland, GNOME or none) goes with
+the account, and `firstboot` then runs `/usr/lib/underlay/setup-desktop`
+on the console. It installs, from Arch's repositories, what every choice
+gets (PipeWire with WirePlumber, NetworkManager in place of
+systemd-networkd, fonts, Chromium) and the desktop with a few companions;
+gives the account a starting configuration from
+`/usr/share/underlay/desktop` where the desktop's defaults do not fit
+(Hyprland's whole configuration, the trackpad's settings for Plasma and
+GNOME), never over a file that is there; and writes the session's command
+to `/etc/underlay/session`, which `/etc/profile.d/underlay-session.sh`
+runs at a login on the first console. Only GNOME gets a display manager
+(GDM, logging the account in if the first run said so): its shell starts
+only in a session logind counts as graphical. A
+set-up the network interrupts leaves the account and the console, and
+says how to run it again; run by hand it adds a second desktop.
 
 The agent follows the Mac's time zone and natural scrolling
 (`prefs.rs`): the zone through systemd-timedated, scrolling in Hyprland

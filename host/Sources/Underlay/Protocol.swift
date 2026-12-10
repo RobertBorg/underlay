@@ -126,7 +126,7 @@ enum Proto {
     /// The account a new guest makes on its first boot.
     static func account(_ a: FirstAccount) -> Data {
         let name = Array(a.name.utf8), pw = Array(a.password.utf8)
-        var p = Data([a.autologin ? 1 : 0, UInt8(name.count)])
+        var p = Data([(a.autologin ? 1 : 0) | a.desktop.rawValue << 1, UInt8(name.count)])
         p.append(le: UInt16(pw.count))
         p.append(contentsOf: name)
         p.append(contentsOf: pw)

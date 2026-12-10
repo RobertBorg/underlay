@@ -150,7 +150,12 @@ final class InputTranslator {
 
     static let log = ProcessInfo.processInfo.environment["UNDERLAY_INPUT_LOG"] == "1"
 
+    /// Told of every change of the modifiers, for the app's list of its
+    /// keys (App.modifiers). Main thread.
+    static var onModifiers: ((NSEvent.ModifierFlags) -> Void)?
+
     func flagsChanged(_ e: NSEvent) {
+        InputTranslator.onModifiers?(e.modifierFlags)
         guard let code = Evdev.keys[e.keyCode], let flag = Evdev.modifierFlag[e.keyCode] else { return }
         let down: Bool
         if let side = Evdev.sideMask[e.keyCode] {

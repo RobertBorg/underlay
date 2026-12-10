@@ -12,8 +12,9 @@
 //                                         start, so a new install's first
 //                                         frames find them cached
 //
-// Settings (`defaults write <bundle id> <key> <value>`): cpus, memoryMiB,
-// diskGiB. The disk only ever grows. For development, UNDERLAY_SSH_PORT
+// Settings (the settings window, or `defaults write <bundle id> <key>
+// <value>`): cpus, memoryMiB, diskGiB, and the shared folders of
+// Config.swift. The disk only ever grows. For development, UNDERLAY_SSH_PORT
 // forwards that port on 127.0.0.1 to the guest's SSH.
 import Compression
 import Foundation
@@ -67,14 +68,14 @@ enum Bundled {
 
     /// Unpacks the image on first run and grows the disk to its set size;
     /// the guest grows its root partition into it at boot.
-    static func prepareDisk() throws {
+    static func prepareDisk(progress: ((Double) -> Void)? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: support, withIntermediateDirectories: true)
         if !fm.fileExists(atPath: disk.path) {
             NSLog("Underlay: unpacking the image to %@", disk.path)
             let partial = disk.appendingPathExtension("partial")
             try? fm.removeItem(at: partial)
-            try ImagePack.unpack(packedImage, to: partial)
+            try ImagePack.unpack(packedImage, to: partial, progress: progress)
             try fm.moveItem(at: partial, to: disk)
         }
         let size = (try fm.attributesOfItem(atPath: disk.path)[.size] as? NSNumber)?.uint64Value ?? 0
@@ -149,6 +150,8 @@ enum Bundled {
         if FileManager.default.fileExists(atPath: repo.appendingPathComponent("underlay.db").path) {
             args += ["--share-ro", "underlay-repo=\(repo.path)"]
         }
+        // The Mac's folders the settings share, for /mnt/mac in the guest.
+        args += Config.shareArguments
         // Every shader the guest has needed, compiled again at each start.
         args += ["--shader-log", support.appendingPathComponent("shaders").path]
         if FileManager.default.fileExists(atPath: shaderSeeds.path) {
@@ -184,7 +187,7 @@ enum ImagePack {
         try out.close()
     }
 
-    static func unpack(_ src: URL, to dst: URL) throws {
+    static func unpack(_ src: URL, to dst: URL, progress: ((Double) -> Void)? = nil) throws {
         let input = try FileHandle(forReadingFrom: src)
         guard let header = try input.read(upToCount: 16), header.count == 16,
               Array(header.prefix(8)) == magic
@@ -205,6 +208,7 @@ enum ImagePack {
                 try out.write(contentsOf: data)
             }
             offset += UInt64(data.count)
+            progress?(size > 0 ? Double(offset) / Double(size) : 1)
         }
         guard offset == size else {
             throw NSError(domain: "Underlay", code: 3,
