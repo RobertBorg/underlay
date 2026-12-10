@@ -1,6 +1,6 @@
 [package]
 name = "underlay-agent"
-description = "The guest's side of Underlay: power off and the clock, on the host's word"
+description = "The guest's side of Underlay: power off, the clock, the battery and the clipboard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,9 @@ anyhow.workspace = true
 libc = "0.2"
 underlay-proto = { path = "../underlay-proto" }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [lints]
 workspace = true

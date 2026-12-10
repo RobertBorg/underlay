@@ -395,3 +395,27 @@ Brightness and the keyboard backlight stay with macOS: the guest has no
 backlight to drive, and the Mac's display and keyboard are the ones that
 change. Revisit if a guest backlight device is added that forwards to the
 Mac's.
+
+## 14. The clipboard crosses when the user does
+
+*2026-12-09*
+
+The Mac's pasteboard and the guest's Wayland selection are one clipboard,
+synced at the moment the user crosses between them: the Mac's copy goes to
+the guest when the app comes to the front, and the guest's newest copy goes
+on the pasteboard when the app goes to the back. Nothing crosses while the
+user stays on one side, so the guest does not see every password copied on
+the Mac while it runs in the background, and a copy that never leaves its
+side never crosses. One representation per copy, a PNG if there is a
+picture and UTF-8 text otherwise, which covers nearly every copy between
+two desktops; rich text arrives as plain text.
+
+In the guest the clipboard belongs to the Wayland session, not to anything
+running as root. The agent starts a helper as the user of every compositor
+socket it finds in `/run/user`, and the helper uses the data-control
+protocol, ext's or wlroots', as clipboard managers do. That works with any
+compositor that has it (Hyprland, sway, niri, KDE) and needs no setup;
+GNOME, which has neither, gets no clipboard. Copies cross in chunks under
+the protocol's frame size, up to 32 MiB.
+
+`defaults write <bundle id> clipboard -bool NO` turns it off.

@@ -6,7 +6,7 @@
 # No desktop: what to install is the user's choice.
 pkgname=underlay-guest
 pkgver=1
-pkgrel=11
+pkgrel=12
 pkgdesc="Settings for Arch Linux ARM running under Underlay"
 arch=('any')
 url="https://github.com/seg6/underlay"

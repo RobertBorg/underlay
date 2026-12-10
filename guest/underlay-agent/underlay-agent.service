@@ -7,7 +7,9 @@ ExecStart=/usr/lib/underlay/underlay-agent
 Restart=always
 RestartSec=1
 NoNewPrivileges=yes
-ProtectHome=yes
+# Read-only, not hidden: the clipboard helpers connect to the Wayland
+# sockets in /run/user.
+ProtectHome=read-only
 PrivateTmp=yes
 
 [Install]

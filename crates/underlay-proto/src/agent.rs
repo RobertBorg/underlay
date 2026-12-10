@@ -10,7 +10,7 @@
 //! Messages share the control channel's header: `u32` payload length,
 //! `u16` kind, two reserved bytes; little-endian.
 
-use crate::{Error, HEADER_LEN, MAX_PAYLOAD, Notch, Power};
+use crate::{Account, Clip, Error, HEADER_LEN, MAX_PAYLOAD, Notch, Power, Prefs};
 
 /// The vsock port the agent connects to on the host (CID 2).
 pub const PORT: u32 = 1100;
@@ -19,10 +19,11 @@ pub const PORT: u32 = 1100;
 /// the host answers with the lower of the two, and both then speak that
 /// version, so an older agent in an existing guest keeps working with a
 /// newer host (and the other way round). Version 2 added [`Msg::Notch`],
-/// version 3 [`Msg::Power`].
-pub const VERSION: u32 = 3;
+/// version 3 [`Msg::Power`], version 4 [`Msg::Clip`], version 5
+/// [`Msg::Prefs`], version 6 [`Msg::Account`].
+pub const VERSION: u32 = 6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
     /// Both ways, first: `u32 version`.
     Hello { version: u32 },
@@ -36,6 +37,16 @@ pub enum Msg {
     /// Host to guest: the Mac's mains and battery (see [`Power`]); sent on
     /// connecting and whenever they change.
     Power(Power),
+    /// Both ways: a chunk of a copy to the clipboard (see [`Clip`]). The
+    /// host sends the Mac's when the user comes to the guest; the agent
+    /// sends the guest's whenever it changes.
+    Clip(Clip),
+    /// Host to guest: the Mac's settings the guest follows (see
+    /// [`Prefs`]); sent on connecting and whenever one changes.
+    Prefs(Prefs),
+    /// Host to guest: the first account to make, if the guest has none
+    /// (see [`Account`]); sent on connecting while the app has one.
+    Account(Account),
 }
 
 const HELLO: u16 = 1;
@@ -43,12 +54,32 @@ const POWER_OFF: u16 = 2;
 const SET_TIME: u16 = 3;
 const NOTCH: u16 = 4;
 const POWER: u16 = 5;
+const CLIP: u16 = 6;
+const PREFS: u16 = 7;
+const ACCOUNT: u16 = 8;
 
 impl Msg {
+    /// The message's name, for logs that should not hold a copy's bytes.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Msg::Hello { .. } => "hello",
+            Msg::PowerOff => "power-off",
+            Msg::SetTime { .. } => "set-time",
+            Msg::Notch(_) => "notch",
+            Msg::Power(_) => "power",
+            Msg::Clip(_) => "clip",
+            Msg::Prefs(_) => "prefs",
+            Msg::Account(_) => "account",
+        }
+    }
+
     /// Appends the encoded message to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         let notch;
         let power;
+        let clip;
+        let prefs;
+        let account;
         let (kind, payload): (u16, &[u8]) = match self {
             Msg::Hello { version } => (HELLO, &version.to_le_bytes()),
             Msg::PowerOff => (POWER_OFF, &[]),
@@ -60,6 +91,18 @@ impl Msg {
             Msg::Power(p) => {
                 power = p.to_bytes();
                 (POWER, &power)
+            }
+            Msg::Clip(c) => {
+                clip = c.to_bytes();
+                (CLIP, &clip)
+            }
+            Msg::Prefs(s) => {
+                prefs = s.to_bytes();
+                (PREFS, &prefs)
+            }
+            Msg::Account(a) => {
+                account = a.to_bytes();
+                (ACCOUNT, &account)
             }
         };
         out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -93,6 +136,9 @@ impl Msg {
             },
             (NOTCH, _) if Notch::from_bytes(p).is_some() => Msg::Notch(Notch::from_bytes(p).unwrap()),
             (POWER, _) if Power::from_bytes(p).is_some() => Msg::Power(Power::from_bytes(p).unwrap()),
+            (CLIP, _) => Msg::Clip(Clip::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
+            (PREFS, _) => Msg::Prefs(Prefs::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
+            (ACCOUNT, _) => Msg::Account(Account::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER, _) => return Err(Error::BadAgentPayload(kind)),
             _ => return Err(Error::UnknownKind(kind)),
         };
@@ -108,7 +154,17 @@ mod tests {
     fn round_trips() {
         for m in [
             Msg::Hello { version: VERSION },
+            Msg::Clip(Clip::chunks(4, "text/plain;charset=utf-8", "héllo".as_bytes())[0].clone()),
             Msg::PowerOff,
+            Msg::Account(Account {
+                name: "ada".into(),
+                password: "pw".into(),
+                autologin: false,
+            }),
+            Msg::Prefs(Prefs {
+                timezone: Some("Europe/Berlin".into()),
+                natural_scroll: Some(true),
+            }),
             Msg::SetTime {
                 unix_ns: 1_796_822_000_123_456_789,
             },

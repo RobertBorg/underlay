@@ -17,10 +17,13 @@
 //! described in [`agent`].
 
 pub mod agent;
+pub mod clip;
 pub mod display;
 
+pub use clip::Clip;
+
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -66,6 +69,17 @@ pub enum Kind {
     /// App to VMM: the Mac's power supplies, a [`Power`]; sent when they
     /// change.
     Power = 8,
+    /// Both ways: a chunk of a copy to the clipboard, a [`Clip`]. The app
+    /// sends the Mac's when the user comes to the guest; underlayd sends the
+    /// guest's whenever it changes, and the app puts it on the Mac's
+    /// pasteboard when the user leaves.
+    Clip = 9,
+    /// App to VMM: the Mac's settings the guest follows, a [`Prefs`]; sent
+    /// at start and when one changes.
+    Prefs = 10,
+    /// App to VMM: the account to make on a new guest's first boot, an
+    /// [`Account`]. The guest makes it only if it has no account yet.
+    Account = 11,
 }
 
 impl Kind {
@@ -79,6 +93,9 @@ impl Kind {
             6 => Kind::Wake,
             7 => Kind::Notch,
             8 => Kind::Power,
+            9 => Kind::Clip,
+            10 => Kind::Prefs,
+            11 => Kind::Account,
             _ => return None,
         })
     }
@@ -175,6 +192,121 @@ pub struct Notch {
 }
 
 pub const NOTCH_LEN: usize = 20;
+
+/// The Mac's settings the guest follows; `None` leaves the guest's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prefs {
+    /// The Mac's time zone, an IANA name such as `Europe/Berlin`.
+    pub timezone: Option<String>,
+    /// Content follows the fingers (macOS's "natural" scrolling), for
+    /// trackpads and mice alike, as macOS has one setting for both.
+    pub natural_scroll: Option<bool>,
+}
+
+impl Prefs {
+    /// The longest time zone name carried; IANA's are under 40 bytes.
+    pub const MAX_TIMEZONE: usize = 64;
+
+    /// `u8 flags` (bit 0: natural scrolling, bit 1: bit 0 is meant),
+    /// `u8 length`, the time zone's name in UTF-8, empty for none.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let tz = self.timezone.as_deref().unwrap_or("").as_bytes();
+        let tz = &tz[..tz.len().min(Self::MAX_TIMEZONE)];
+        let flags = match self.natural_scroll {
+            None => 0,
+            Some(n) => 2 | n as u8,
+        };
+        let mut b = vec![flags, tz.len() as u8];
+        b.extend_from_slice(tz);
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Prefs> {
+        let (&flags, rest) = b.split_first()?;
+        let (&len, tz) = rest.split_first()?;
+        if tz.len() != len as usize || tz.len() > Self::MAX_TIMEZONE || flags > 3 || flags == 1 {
+            return None;
+        }
+        let tz = std::str::from_utf8(tz).ok()?;
+        Some(Prefs {
+            timezone: (!tz.is_empty()).then(|| tz.to_owned()),
+            natural_scroll: (flags & 2 != 0).then_some(flags & 1 != 0),
+        })
+    }
+
+    /// Whether a time zone is a plain IANA name: letters, digits and `_+-`
+    /// in `/`-separated parts, none empty or starting with a dot.
+    pub fn plain_timezone(tz: &str) -> bool {
+        !tz.is_empty()
+            && tz.split('/').all(|part| {
+                !part.is_empty()
+                    && !part.starts_with('.')
+                    && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"_+-".contains(&c))
+            })
+    }
+}
+
+/// The first account of a new guest, as the app's first run asks for it.
+/// The password crosses once, in memory; the guest keeps only its hash.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub password: String,
+    /// Logs the account in on the first console without asking.
+    pub autologin: bool,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account")
+            .field("name", &self.name)
+            .field("autologin", &self.autologin)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Account {
+    /// `u8 flags` (bit 0: autologin), `u8 name length`, `u16 password
+    /// length`, the name, the password; UTF-8.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = vec![self.autologin as u8, self.name.len() as u8];
+        b.extend_from_slice(&(self.password.len() as u16).to_le_bytes());
+        b.extend_from_slice(self.name.as_bytes());
+        b.extend_from_slice(self.password.as_bytes());
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Account> {
+        if b.len() < 4 || b[0] > 1 {
+            return None;
+        }
+        let name_len = b[1] as usize;
+        let pw_len = u16::from_le_bytes([b[2], b[3]]) as usize;
+        if b.len() != 4 + name_len + pw_len {
+            return None;
+        }
+        let a = Account {
+            name: std::str::from_utf8(&b[4..4 + name_len]).ok()?.to_owned(),
+            password: std::str::from_utf8(&b[4 + name_len..]).ok()?.to_owned(),
+            autologin: b[0] == 1,
+        };
+        a.valid().then_some(a)
+    }
+
+    /// A name `useradd` takes without question (lower-case letters,
+    /// digits, `-` and `_`, starting with a letter or `_`, at most 32), and
+    /// a password that is not empty and has no line break, as `chpasswd`
+    /// reads lines.
+    pub fn valid(&self) -> bool {
+        let n = self.name.as_bytes();
+        (1..=32).contains(&n.len())
+            && (n[0].is_ascii_lowercase() || n[0] == b'_')
+            && n.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+            && !self.password.is_empty()
+            && self.password.len() <= 1024
+            && !self.password.contains(['\n', '\r', '\0'])
+    }
+}
 
 /// The Mac's mains and battery, in the units of Linux's power_supply class,
 /// for the guest's `AC` and `BAT0` (see the agent).
@@ -313,6 +445,9 @@ pub enum Frame {
     Wake,
     Notch(Notch),
     Power(Power),
+    Clip(Clip),
+    Prefs(Prefs),
+    Account(Account),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -361,6 +496,9 @@ impl Frame {
             Frame::Wake => Kind::Wake,
             Frame::Notch(_) => Kind::Notch,
             Frame::Power(_) => Kind::Power,
+            Frame::Clip(_) => Kind::Clip,
+            Frame::Prefs(_) => Kind::Prefs,
+            Frame::Account(_) => Kind::Account,
         }
     }
 
@@ -398,6 +536,9 @@ impl Frame {
             Frame::Stop | Frame::Wake => {}
             Frame::Notch(n) => out.extend_from_slice(&n.to_bytes()),
             Frame::Power(p) => out.extend_from_slice(&p.to_bytes()),
+            Frame::Clip(c) => out.extend_from_slice(&c.to_bytes()),
+            Frame::Prefs(s) => out.extend_from_slice(&s.to_bytes()),
+            Frame::Account(a) => out.extend_from_slice(&a.to_bytes()),
             Frame::Displays(states) => {
                 for d in states {
                     for v in [d.scanout, d.enabled as u32, d.width, d.height, d.refresh_hz] {
@@ -504,6 +645,9 @@ impl Frame {
             }
             Kind::Notch => Frame::Notch(Notch::from_bytes(p).ok_or(bad)?),
             Kind::Power => Frame::Power(Power::from_bytes(p).ok_or(bad)?),
+            Kind::Clip => Frame::Clip(Clip::from_bytes(p).ok_or(bad)?),
+            Kind::Prefs => Frame::Prefs(Prefs::from_bytes(p).ok_or(bad)?),
+            Kind::Account => Frame::Account(Account::from_bytes(p).ok_or(bad)?),
         };
         Ok((frame, HEADER_LEN + len))
     }
@@ -524,7 +668,49 @@ mod tests {
     }
 
     #[test]
+    fn prefs_round_trip() {
+        for (timezone, natural_scroll) in [
+            (Some("America/Argentina/Buenos_Aires".to_owned()), Some(true)),
+            (None, Some(false)),
+            (Some("UTC".to_owned()), None),
+        ] {
+            roundtrip(Frame::Prefs(Prefs {
+                timezone,
+                natural_scroll,
+            }));
+        }
+        assert!(Prefs::from_bytes(&[1, 0]).is_none());
+        assert!(Prefs::from_bytes(&[4, 0]).is_none());
+        assert!(Prefs::from_bytes(&[0, 3, b'U', b'T']).is_none());
+        let plain = Prefs::plain_timezone;
+        assert!(plain("Etc/GMT+5") && plain("UTC") && plain("America/Port-au-Prince"));
+        assert!(!plain("../etc/passwd") && !plain("Europe//Berlin") && !plain("") && !plain("Europe/Ber lin"));
+    }
+
+    #[test]
+    fn account_round_trips() {
+        let a = Account {
+            name: "ada".into(),
+            password: "correct horse".into(),
+            autologin: true,
+        };
+        roundtrip(Frame::Account(a.clone()));
+        assert!(!format!("{a:?}").contains("horse"));
+        let bad = |name: &str, password: &str| {
+            !Account {
+                name: name.into(),
+                password: password.into(),
+                autologin: false,
+            }
+            .valid()
+        };
+        assert!(bad("Ada", "x") && bad("1ada", "x") && bad("ada", "") && bad("ada", "a\nroot:x") && bad("", "x"));
+        assert!(bad(&"a".repeat(33), "x"));
+    }
+
+    #[test]
     fn power_round_trips() {
+        roundtrip(Frame::Clip(Clip::chunks(7, "image/png", &[1, 2, 3])[0].clone()));
         roundtrip(Frame::Power(Power {
             ac_online: false,
             present: true,

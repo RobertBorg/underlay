@@ -33,6 +33,12 @@ impl Control {
         Ok(Control { stream })
     }
 
+    /// A second handle on the socket, for writing to the app from
+    /// elsewhere (the agent's thread).
+    pub fn writer(&self) -> Result<UnixStream> {
+        Ok(self.stream.try_clone()?)
+    }
+
     /// Serves the socket on a thread of its own until the app goes away.
     /// Input goes to `inputs`; a stop request, or the app closing the
     /// socket, powers the guest off: through its agent if it has one, else
@@ -124,6 +130,9 @@ impl Control {
                     Frame::Wake => agent.set_time(),
                     Frame::Notch(n) => agent.notch(n),
                     Frame::Power(p) => agent.power(p),
+                    Frame::Clip(c) => agent.clip(c),
+                    Frame::Prefs(p) => agent.prefs(p),
+                    Frame::Account(a) => agent.account(a),
                     Frame::Stop => return Ok(()),
                 }
             }

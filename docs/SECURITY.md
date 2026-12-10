@@ -12,7 +12,17 @@ built; the host never runs a command the guest supplied.
 
 | Request | From | Authenticated | Rate limit | State |
 |---|---|---|---|---|
-| | | | | none built yet |
+| Hello (the agent's protocol version) | agent vsock | no: it only lowers the version the host speaks | one per connection | built |
+| Clip (the guest's copy) | agent vsock | no: any guest process that can set the selection | none; one copy kept, up to 32 MiB, replaced by the next | built |
+
+The guest's copy reaches the Mac's pasteboard only when the user leaves
+the app (decision 14), so a guest cannot write the pasteboard behind the
+user's back, only choose what they find there on the way out. The Mac's
+copy reaches the guest only when the user comes to it.
+
+Everything else on the agent's port goes from host to guest (power-off,
+clock, notch, battery, the Mac's time zone and scrolling, the first
+account); the host ignores any other message from the guest.
 
 ## What the host gives the guest
 
@@ -20,6 +30,12 @@ built; the host never runs a command the guest supplied.
   app bundle. The guest's pacman takes them without signatures
   (`SigLevel = Optional TrustAll`): the guest trusts its host anyway, and
   the bundle is signed as a whole. The guest cannot write to the share.
+- Its first account, asked for by the app's first run. The password
+  crosses once: in memory from the app through `underlayd` (which drops
+  it once sent, and never logs it) to the agent, which writes it to a
+  root-only file on /run, a tmpfs, for the first-boot service; that reads
+  it, deletes it and gives it to `chpasswd`, so only its hash reaches the
+  disk. The guest makes the account only if it has none.
 
 ## Touch ID
 

@@ -14,12 +14,16 @@ pub fn main() {
         eprintln!("starting the bus thread: {e}");
     }
     let mut supplies = crate::power::Supplies::default();
+    let sessions = crate::sessions::Sessions::default();
+    sessions.start();
+    let follow = crate::prefs::Follow::default();
+    follow.start();
     let mut wait = Duration::from_secs(1);
     loop {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn, &bus, &mut supplies) {
+                match serve(conn, &bus, &mut supplies, &sessions, &follow) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -61,7 +65,13 @@ fn connect() -> Result<File> {
     Ok(File::from(fd))
 }
 
-fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>, supplies: &mut crate::power::Supplies) -> Result<()> {
+fn serve(
+    mut conn: File,
+    bus: &Sender<underlay_proto::Notch>,
+    supplies: &mut crate::power::Supplies,
+    sessions: &crate::sessions::Sessions,
+    follow: &crate::prefs::Follow,
+) -> Result<()> {
     let mut out = Vec::new();
     Msg::Hello {
         version: agent::VERSION,
@@ -69,15 +79,31 @@ fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>, supplies: &mut cra
     .encode(&mut out);
     conn.write_all(&out)?;
     let mut buf = Vec::new();
-    match read_msg(&mut conn, &mut buf)? {
+    let version = match read_msg(&mut conn, &mut buf)? {
         // The host answers with the lower of its version and ours.
-        Some(Msg::Hello { version }) if (1..=agent::VERSION).contains(&version) => {}
+        Some(Msg::Hello { version }) if (1..=agent::VERSION).contains(&version) => version,
         Some(Msg::Hello { version }) => bail!("the host answered protocol {version}, this is {}", agent::VERSION),
         Some(m) => bail!("the host sent {m:?} before hello"),
         None => return Ok(()),
-    }
-    eprintln!("connected to the host");
-    while let Some(m) = read_msg(&mut conn, &mut buf)? {
+    };
+    eprintln!("connected to the host, protocol {version}");
+    crate::account::connected();
+    // A host before protocol 4 takes no clipboard.
+    sessions.set_host(conn.try_clone().ok().filter(|_| version >= 4));
+    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow);
+    sessions.set_host(None);
+    served
+}
+
+fn serve_messages(
+    conn: &mut File,
+    buf: &mut Vec<u8>,
+    bus: &Sender<underlay_proto::Notch>,
+    supplies: &mut crate::power::Supplies,
+    sessions: &crate::sessions::Sessions,
+    follow: &crate::prefs::Follow,
+) -> Result<()> {
+    while let Some(m) = read_msg(conn, buf)? {
         match m {
             Msg::PowerOff => power_off(),
             Msg::SetTime { unix_ns } => set_time(unix_ns),
@@ -85,6 +111,9 @@ fn serve(mut conn: File, bus: &Sender<underlay_proto::Notch>, supplies: &mut cra
                 let _ = bus.send(n);
             }
             Msg::Power(p) => supplies.update(p),
+            Msg::Clip(c) => sessions.mac_copied(c),
+            Msg::Prefs(p) => follow.update(p),
+            Msg::Account(a) => crate::account::received(&a),
             Msg::Hello { .. } => bail!("a second hello from the host"),
         }
     }

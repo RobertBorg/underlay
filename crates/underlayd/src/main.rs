@@ -326,6 +326,7 @@ fn main() -> Result<()> {
         krun::krun_get_shutdown_eventfd(ctx)
     })?;
     if let Some(control) = control {
+        agent.set_app(control.writer()?);
         control.serve(inputs, displays, presents, agent, shutdown);
     }
 

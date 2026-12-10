@@ -37,7 +37,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 
 | Path | Contents | State |
 |---|---|---|
-| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, the notch on the system bus (`org.underlay.Host`), the Mac's battery into `BAT0`, later Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock, notch, battery |
+| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, the notch on the system bus (`org.underlay.Host`), the Mac's battery into `BAT0`, the clipboard of every Wayland session (decision 14), later Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock, notch, battery, clipboard |
 | `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames`, `boot`, `gpu` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointers, touchpad, the guest's cursor |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel, agent channel |
@@ -187,6 +187,23 @@ server; `pipewire`, `wireplumber` and `pipewire-pulse` find the card as
 a stereo sink and source. The microphone is the Mac's default input, in
 use only while something in the guest records; macOS asks once for
 access, and records silence if it is denied.
+
+## First run
+
+With no disk yet, the bundled app first shows a window: what Underlay
+is, the Linux account to make, the Accessibility and microphone
+permissions, and the app's keys (`Onboarding.swift`). The account goes to
+the guest's agent once it connects, and `firstboot` (underlay-guest) makes
+it before the console's login prompt, logging it in on tty1 if asked; a
+guest whose app sends no account asks on the console instead.
+`Underlay --onboarding --underlayd ...` shows the window in a
+development run.
+
+The agent follows the Mac's time zone and natural scrolling
+(`prefs.rs`): the zone through systemd-timedated, scrolling in Hyprland
+(checked every two seconds, so a config reload does not undo it) and
+sway. `defaults write <bundle id> followTimeZone -bool NO` and
+`followScrolling -bool NO` leave each to the guest.
 
 ## Updating the guest's packages
 

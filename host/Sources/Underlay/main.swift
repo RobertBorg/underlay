@@ -12,6 +12,8 @@ struct Options {
     var underlayd = ""
     var passthrough: [String] = []
     var windowed = false
+    /// Show the first run's window, as a new install does.
+    var onboarding = false
     /// Run from the bundle: disk, network and settings are the app's own.
     var bundled = false
 
@@ -27,6 +29,7 @@ struct Options {
             switch a {
             case "--underlayd": o.underlayd = it.next() ?? ""
             case "--windowed": o.windowed = true
+            case "--onboarding": o.onboarding = true
             case "--pack-image":
                 guard let src = it.next(), let dst = it.next() else { break }
                 do {
@@ -62,7 +65,9 @@ final class App: NSObject, NSApplicationDelegate {
     var keyTap: KeyTap?
     /// The Mac's battery, for the guest's.
     lazy var power = PowerSource { [weak self] s in self?.control?.send(Proto.power(s)) }
+    lazy var prefs = MacPrefs { [weak self] p in self?.control?.send(p) }
     var control: Control!
+    let clipboard = Clipboard()
     /// The trackpad's surface, which the guest's touchpad is made to match.
     let trackpadSize = TrackpadSurface.size()
     lazy var capture: PointerCapture = {
@@ -85,6 +90,25 @@ final class App: NSObject, NSApplicationDelegate {
     init(options: Options) { self.options = options }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        let firstRun = options.bundled && !FileManager.default.fileExists(atPath: Bundled.disk.path)
+        guard options.onboarding || firstRun else { return launch() }
+        NSApp.setActivationPolicy(.regular)
+        onboarding = Onboarding { [weak self] account in
+            // The window offered the permission; do not ask again.
+            UserDefaults.standard.set(true, forKey: "askedAccessibility")
+            self?.firstAccount = account
+            self?.onboarding = nil
+            self?.launch()
+        }
+        onboarding?.start()
+    }
+
+    /// The first run's window, while it shows, and the account it asked
+    /// for, given to every boot of this run; the guest makes it once.
+    var onboarding: Onboarding?
+    var firstAccount: FirstAccount?
+
+    func launch() {
         do {
             display = try DisplayChannel()
         } catch {
@@ -125,10 +149,12 @@ final class App: NSObject, NSApplicationDelegate {
                                                object: nil, queue: .main) { [weak self] _ in
             self?.windows.values.forEach { $0.view.input.releaseAll() }
             self?.releasePointer()
+            self?.clipboard.leaving()
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.takePointer()
+            self?.sendClipboard()
         }
         // The guest's counter stopped while the Mac slept; its agent sets
         // the clock again.
@@ -137,6 +163,7 @@ final class App: NSObject, NSApplicationDelegate {
             self?.control.send(Proto.wake())
         }
         power.start()
+        prefs.start()
         if KeyTap.allowed() {
             startKeyTap()
         } else {
@@ -187,6 +214,12 @@ final class App: NSObject, NSApplicationDelegate {
         control.serve(onOpen: { [weak self] in
             self?.sendNotches()
             self?.power.resend()
+            self?.prefs.resend()
+            if let a = self?.firstAccount { self?.control.send(Proto.account(a)) }
+            self?.clipboard.newBoot()
+            if NSApp.isActive { self?.sendClipboard() }
+        }, onFrame: { [clipboard] kind, payload in
+            if kind == Proto.Kind.clip.rawValue { clipboard.feed(payload) }
         }) {}
 
         let screens = Screens.current()
@@ -296,6 +329,16 @@ final class App: NSObject, NSApplicationDelegate {
     /// The guest takes the pointer while Underlay is in front (not in a
     /// window, where the pointer has to be able to leave). The Mac's cursor
     /// waits out of sight (parkingPlace).
+    /// Off the main thread: a picture is many frames, and the socket
+    /// writes wait for the guest to take them.
+    private let clipboardQueue = DispatchQueue(label: "clipboard")
+
+    func sendClipboard() {
+        let frames = clipboard.comingIn()
+        guard !frames.isEmpty, let control else { return }
+        clipboardQueue.async { frames.forEach(control.send) }
+    }
+
     func takePointer() {
         guard !options.windowed, !capture.on,
               let w = (NSApp.keyWindow as? ScreenWindow) ?? windows.values.first, let screen = w.screen else { return }

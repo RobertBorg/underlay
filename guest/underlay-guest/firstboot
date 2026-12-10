@@ -1,7 +1,11 @@
 #!/bin/bash
 # First boot: the image ships with no user and root locked, so make the
-# user's account here, on the console, before the login prompt appears.
-# Does nothing if an account already exists (a development image, say).
+# user's account here, before the console's login prompt appears. The app
+# asks for it on its first run and the agent hands it over in
+# /run/underlay/account (see account.rs in underlay-agent); without one,
+# from an app that did not ask, it is asked for on the console. The time
+# zone is the Mac's, which the agent sets. Does nothing if an account
+# already exists (a development image, say).
 set -u
 done=/var/lib/underlay/user-created
 mark() { mkdir -p "${done%/*}"; touch "$done"; }
@@ -9,6 +13,48 @@ mark() { mkdir -p "${done%/*}"; touch "$done"; }
 if awk -F: '$3 >= 1000 && $3 < 60000 { found = 1 } END { exit !found }' /etc/passwd; then
     mark
     exit 0
+fi
+
+# make_account NAME PASSWORD AUTOLOGIN
+make_account() {
+    useradd -m -G wheel -s /bin/bash "$1" || return 1
+    printf '%s:%s\n' "$1" "$2" | chpasswd || return 1
+    install -m 440 /dev/stdin /etc/sudoers.d/10-wheel <<<'%wheel ALL=(ALL:ALL) ALL'
+    if [[ $3 == 1 ]]; then
+        install -Dm644 /dev/stdin /etc/systemd/system/getty@tty1.service.d/50-underlay-autologin.conf <<CONF
+# Underlay's first run: $1 is logged in on the first console without a
+# password, as the Mac's own login asked for one already. Delete this file
+# to be asked again.
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty -o '-p -f -- \\\\u' --noclear --autologin $1 %I \$TERM
+CONF
+        systemctl daemon-reload
+    fi
+    mark
+}
+
+# The app's account: wait for the agent (20 s at most), and once it has
+# spoken to the host, three seconds more for what it brings.
+account=/run/underlay/account
+waited=0
+for ((i = 0; i < 200; i++)); do
+    [[ -e $account ]] && break
+    if [[ -e /run/underlay/host-connected ]]; then
+        ((waited++ < 30)) || break
+    fi
+    sleep 0.1
+done
+if [[ -e $account ]]; then
+    { read -r name; read -r autologin; IFS= read -r pw; } <"$account"
+    rm -f "$account"
+    if [[ $name =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && ! getent passwd "$name" >/dev/null && [[ -n $pw ]] &&
+        make_account "$name" "$pw" "$autologin"; then
+        unset pw
+        exit 0
+    fi
+    unset pw
+    echo "  The account from the app could not be made; make one here."
 fi
 
 clear
@@ -33,8 +79,8 @@ while :; do
 done
 
 while :; do
-    read -rsp "  Password: " pw; echo
-    read -rsp "  Again: " pw2; echo
+    IFS= read -rsp "  Password: " pw; echo
+    IFS= read -rsp "  Again: " pw2; echo
     if [[ -z $pw ]]; then
         echo "  The password cannot be empty."
     elif [[ $pw != "$pw2" ]]; then
@@ -44,19 +90,8 @@ while :; do
     fi
 done
 
-while :; do
-    read -rp "  Time zone, like Europe/Berlin [UTC]: " tz
-    tz=${tz:-UTC}
-    [[ -f /usr/share/zoneinfo/$tz && $tz != */../* ]] && break
-    echo "  No such zone; see /usr/share/zoneinfo."
-done
-
-useradd -m -G wheel -s /bin/bash "$name"
-printf '%s:%s\n' "$name" "$pw" | chpasswd
+make_account "$name" "$pw" 0
 unset pw pw2
-install -m 440 /dev/stdin /etc/sudoers.d/10-wheel <<<'%wheel ALL=(ALL:ALL) ALL'
-ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime
-mark
 echo
 echo "  Done. Log in as $name."
 sleep 1

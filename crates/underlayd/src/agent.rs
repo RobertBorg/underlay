@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use underlay_proto::{Error, Notch, Power};
+use underlay_proto::{Account, Clip, Error, Frame, Notch, Power, Prefs};
 use underlay_proto::agent::{self, Msg};
 
 pub struct Agent {
@@ -20,8 +20,18 @@ pub struct Agent {
     notches: Mutex<BTreeMap<u32, Notch>>,
     /// The Mac's latest power state, likewise.
     power: Mutex<Option<Power>>,
+    /// The Mac's settings the guest follows, likewise.
+    prefs: Mutex<Option<Prefs>>,
+    /// The first account, until an agent has it; never logged.
+    account: Mutex<Option<Account>>,
+    /// The Mac's latest copy, in its chunks, likewise: the app sends it
+    /// when the user comes to the guest, which at launch is before the
+    /// guest has booted.
+    clip: Mutex<Vec<Clip>>,
     /// The version agreed with the connected agent.
     version: Mutex<u32>,
+    /// The app, for what the guest sends it (its clipboard).
+    app: Mutex<Option<UnixStream>>,
 }
 
 impl Agent {
@@ -37,7 +47,11 @@ impl Agent {
             stream: Mutex::new(None),
             notches: Mutex::new(BTreeMap::new()),
             power: Mutex::new(None),
+            prefs: Mutex::new(None),
+            account: Mutex::new(None),
+            clip: Mutex::new(Vec::new()),
             version: Mutex::new(0),
+            app: Mutex::new(None),
         }));
         std::thread::Builder::new()
             .name("agent".into())
@@ -93,15 +107,62 @@ impl Agent {
         if let Some(p) = power.filter(|_| version >= 3) {
             self.send(Msg::Power(p));
         }
-        // Nothing comes from the agent after hello; reading only notices
-        // that it went away.
-        let gone = read_msg(&mut s, &mut buf);
+        let prefs = self.prefs.lock().unwrap().clone();
+        if let Some(p) = prefs.filter(|_| version >= 5) {
+            self.send(Msg::Prefs(p));
+        }
+        if version >= 6 {
+            self.send_account();
+        }
+        let clip = self.clip.lock().unwrap().clone();
+        for c in clip.into_iter().filter(|_| version >= 4) {
+            self.send(Msg::Clip(c));
+        }
+        // After hello the agent sends only its clipboard, for the app.
+        let gone = loop {
+            match read_msg(&mut s, &mut buf) {
+                Ok(Some(Msg::Clip(c))) => self.to_app(Frame::Clip(c)),
+                Ok(Some(m)) => log::warn!("agent: ignoring {m:?}"),
+                other => break other,
+            }
+        };
         let mut current = self.stream.lock().unwrap();
         if current.as_ref().is_some_and(|c| same(c, &s)) {
             *current = None;
         }
         log::info!("agent: disconnected");
         gone.map(|_| ())
+    }
+
+    /// Where what the guest sends the app goes: a second handle on the
+    /// control socket.
+    pub fn set_app(&self, s: UnixStream) {
+        *self.app.lock().unwrap() = Some(s);
+    }
+
+    fn to_app(&self, f: Frame) {
+        let mut out = Vec::new();
+        f.encode(&mut out);
+        let mut app = self.app.lock().unwrap();
+        if let Some(Err(e)) = app.as_mut().map(|s| s.write_all(&out)) {
+            log::warn!("agent: to the app: {e}");
+            *app = None;
+        }
+    }
+
+    /// A chunk of the Mac's latest copy, for the guest's clipboard; kept
+    /// for an agent that connects later.
+    pub fn clip(&self, c: Clip) {
+        {
+            let mut kept = self.clip.lock().unwrap();
+            if c.offset == 0 {
+                kept.clear();
+            }
+            kept.push(c.clone());
+        }
+        if *self.version.lock().unwrap() >= 4 {
+            self.send(Msg::Clip(c));
+        }
     }
 
     fn send(&self, m: Msg) -> bool {
@@ -111,7 +172,7 @@ impl Agent {
         match current.as_mut().map(|s| s.write_all(&out)) {
             Some(Ok(())) => true,
             Some(Err(e)) => {
-                log::warn!("agent: sending {m:?}: {e}");
+                log::warn!("agent: sending {:?}: {e}", underlay_proto::agent::Msg::kind_name(&m));
                 *current = None;
                 false
             }
@@ -138,6 +199,35 @@ impl Agent {
         *self.power.lock().unwrap() = Some(p);
         if *self.version.lock().unwrap() >= 3 && self.send(Msg::Power(p)) {
             log::debug!("agent: power {p:?}");
+        }
+    }
+
+    /// Tells the guest the Mac's settings it follows, now and on
+    /// reconnecting.
+    pub fn prefs(&self, p: Prefs) {
+        *self.prefs.lock().unwrap() = Some(p.clone());
+        if *self.version.lock().unwrap() >= 5 && self.send(Msg::Prefs(p.clone())) {
+            log::info!("agent: time zone {:?}, natural scrolling {:?}", p.timezone, p.natural_scroll);
+        }
+    }
+
+    /// The account to make on a new guest's first boot, sent now or when
+    /// the agent connects, then forgotten.
+    pub fn account(&self, a: Account) {
+        *self.account.lock().unwrap() = Some(a);
+        if *self.version.lock().unwrap() >= 6 {
+            self.send_account();
+        }
+    }
+
+    fn send_account(&self) {
+        let mut account = self.account.lock().unwrap();
+        if let Some(a) = account.take() {
+            if self.send(Msg::Account(a.clone())) {
+                log::info!("agent: gave the guest its first account, {}", a.name);
+            } else {
+                *account = Some(a);
+            }
         }
     }
 
