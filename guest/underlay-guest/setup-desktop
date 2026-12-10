@@ -1,0 +1,121 @@
+#!/bin/bash
+# Sets a new guest up with a desktop, as the app's first run asked:
+#
+#   setup-desktop hyprland|plasma|gnome USER
+#
+# Installs what a laptop is expected to have whatever the desktop (a sound
+# server, NetworkManager, fonts, a browser), the desktop itself with a
+# small set of companions, and a starting configuration for USER where the
+# desktop's own defaults do not fit this machine. Then the first console's
+# login starts the desktop (/etc/profile.d/underlay-session.sh), or for
+# GNOME its display manager does.
+#
+# Run by firstboot on the first console, where its progress shows; can be
+# run again by hand, as root, to finish a set-up the network interrupted
+# or to add a second desktop. A file USER already has is left alone.
+set -u
+desktop=${1:-}
+user=${2:-}
+share=/usr/share/underlay/desktop
+home=$(getent passwd "$user" | cut -d: -f6)
+[[ -n $home ]] || { echo "setup-desktop: no user $user" >&2; exit 2; }
+
+common=(pipewire pipewire-pulse pipewire-alsa wireplumber networkmanager
+        noto-fonts noto-fonts-emoji ttf-jetbrains-mono xdg-user-dirs chromium)
+case $desktop in
+    hyprland)
+        title="Hyprland"
+        packages=(hyprland xdg-desktop-portal-hyprland xdg-desktop-portal-gtk kitty fuzzel waybar mako
+                  polkit-gnome grim slurp wl-clipboard brightnessctl nautilus libnotify)
+        session="start-hyprland" ;;
+    plasma)
+        title="KDE Plasma"
+        packages=(plasma-desktop plasma-nm plasma-pa kscreen konsole dolphin ark spectacle
+                  breeze-gtk kde-gtk-config xdg-desktop-portal-kde plasma-systemmonitor kwalletmanager)
+        session="/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland" ;;
+    gnome)
+        title="GNOME"
+        # With its display manager: GNOME's shell starts only in a session
+        # logind knows as graphical, which a login on the console is not.
+        packages=(gnome-shell gnome-session gdm gnome-control-center gnome-console nautilus gnome-keyring
+                  gnome-text-editor gnome-backgrounds xdg-desktop-portal-gnome xdg-user-dirs-gtk)
+        session="" ;;
+    *)
+        echo "setup-desktop: hyprland, plasma or gnome" >&2; exit 2 ;;
+esac
+
+say() { printf '\n  \033[1m%s\033[0m\n\n' "$1"; }
+
+say "Setting up $title. This downloads about a gigabyte; a few minutes."
+
+# The network comes up beside this on a first boot.
+for ((i = 0; i < 60; i++)); do
+    getent hosts archlinuxarm.org >/dev/null 2>&1 && break
+    sleep 0.5
+done
+
+if ! pacman -Syu --noconfirm --needed "${common[@]}" "${packages[@]}"; then
+    say "The set-up did not finish. Once the network is back: sudo /usr/lib/underlay/setup-desktop $desktop $user"
+    sleep 4
+    exit 1
+fi
+
+# NetworkManager in place of systemd-networkd, which the desktops' network
+# settings cannot talk to. networkd goes first, taking its address with it,
+# and NetworkManager then asks for one of its own: started beside networkd
+# it would count the device as up and be left with nothing when networkd
+# stops.
+systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service >/dev/null 2>&1
+systemctl stop 'systemd-networkd*.socket' systemd-networkd.service >/dev/null 2>&1
+systemctl enable NetworkManager.service >/dev/null 2>&1
+systemctl restart NetworkManager.service
+
+# The sound server, for every user: sockets that start it at first use.
+systemctl --global enable pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1
+
+# give FILE DEST: a starting file of the user's, unless they have one.
+give() {
+    [[ -e $home/$2 ]] && return
+    install -Dm644 -o "$user" -g "$user" "$share/$1" "$home/$2"
+    # The directories install made on the way are root's.
+    local d=${2%/*}
+    while [[ $d == */* || -n $d ]]; do
+        chown "$user:$user" "$home/$d" 2>/dev/null
+        [[ $d == */* ]] || break
+        d=${d%/*}
+    done
+}
+
+case $desktop in
+    hyprland)
+        give hyprland/hyprland.lua .config/hypr/hyprland.lua
+        give hyprland/waybar.jsonc .config/waybar/config.jsonc
+        give hyprland/waybar.css .config/waybar/style.css
+        give hyprland/kitty.conf .config/kitty/kitty.conf
+        give hyprland/fuzzel.ini .config/fuzzel/fuzzel.ini
+        give hyprland/mako .config/mako/config ;;
+    plasma)
+        give plasma/kcminputrc .config/kcminputrc
+        give plasma/kwinrc .config/kwinrc ;;
+    gnome)
+        install -Dm644 "$share/gnome/00-underlay" /etc/dconf/db/local.d/00-underlay
+        install -Dm644 /dev/stdin /etc/dconf/profile/user <<<$'user-db:user\nsystem-db:local'
+        dconf update
+        # Logged in without asking if the first console is.
+        if grep -qs -- "--autologin $user " /etc/systemd/system/getty@tty1.service.d/50-underlay-autologin.conf; then
+            install -Dm644 /dev/stdin /etc/gdm/custom.conf <<CONF
+# Underlay's first run: $user is logged in without a password, as the
+# Mac's own login asked for one already. Delete this file to be asked.
+[daemon]
+AutomaticLoginEnable=True
+AutomaticLogin=$user
+CONF
+        fi
+        systemctl enable gdm.service >/dev/null 2>&1
+        systemctl start --no-block gdm.service ;;
+esac
+
+# What a login on the first console starts; nothing where a display
+# manager has the screen.
+install -Dm644 /dev/stdin /etc/underlay/session <<<"$session"
+say "$title is ready."

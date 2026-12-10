@@ -179,6 +179,7 @@ mod tests {
                 name: "ada".into(),
                 password: "pw".into(),
                 autologin: false,
+                desktop: crate::Desktop::Hyprland,
             }),
             Msg::Prefs(Prefs {
                 timezone: Some("Europe/Berlin".into()),

@@ -32,7 +32,7 @@ pub fn received(a: &Account) {
     let tmp = format!("{ACCOUNT}.new");
     let written = std::fs::create_dir_all(DIR).and_then(|()| {
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        writeln!(f, "{}\n{}\n{}", a.name, a.autologin as u8, a.password)?;
+        writeln!(f, "{}\n{}\n{}\n{}", a.name, a.autologin as u8, a.desktop.name(), a.password)?;
         std::fs::rename(&tmp, ACCOUNT)
     });
     match written {

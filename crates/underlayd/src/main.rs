@@ -283,10 +283,21 @@ fn main() -> Result<()> {
             .split_once('=')
             .with_context(|| format!("--share {share:?} is not TAG=PATH"))?;
         let (tag, path) = (CString::new(tag)?, cstr(Path::new(path))?);
+        // A Mac folder's files belong to the Mac's user, whose ids mean
+        // nothing in the guest: with the simplified semantics every file is
+        // owned by whoever looks at it, so the guest's user can write where
+        // the Mac's can, and nothing is recorded in extended attributes.
         unsafe {
             k(
-                "krun_add_virtiofs3",
-                krun::krun_add_virtiofs3(ctx, tag.as_ptr(), path.as_ptr(), 0, read_only),
+                "krun_add_virtiofs4",
+                krun::krun_add_virtiofs4(
+                    ctx,
+                    tag.as_ptr(),
+                    path.as_ptr(),
+                    0,
+                    read_only,
+                    krun::KRUN_SEMANTICS_LINUX_SIMPLIFIED,
+                ),
             )?
         };
     }

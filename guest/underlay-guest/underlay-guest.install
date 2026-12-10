@@ -38,11 +38,11 @@ add_repo() {
 post_install() {
     set_font
     add_repo
-    systemctl enable underlay-firstboot.service underlay-esp.service underlay-repo.service >/dev/null 2>&1 || true
+    systemctl enable underlay-firstboot.service underlay-esp.service underlay-repo.service underlay-shares.service >/dev/null 2>&1 || true
     systemctl mask var-lib-machines.mount >/dev/null 2>&1 || true
 }
 
 post_upgrade() {
     add_repo
-    systemctl enable underlay-esp.service underlay-repo.service >/dev/null 2>&1 || true
+    systemctl enable underlay-esp.service underlay-repo.service underlay-shares.service >/dev/null 2>&1 || true
 }

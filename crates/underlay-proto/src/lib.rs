@@ -264,6 +264,40 @@ pub struct Account {
     pub password: String,
     /// Logs the account in on the first console without asking.
     pub autologin: bool,
+    /// What the guest sets up for the account on its first boot.
+    pub desktop: Desktop,
+}
+
+/// A desktop the guest can set itself up with (`setup-desktop` in the
+/// guest package), or none: the console, as Arch installs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Desktop {
+    #[default]
+    None = 0,
+    Hyprland = 1,
+    Plasma = 2,
+    Gnome = 3,
+}
+
+impl Desktop {
+    /// The name `setup-desktop` takes; empty for none.
+    pub fn name(self) -> &'static str {
+        match self {
+            Desktop::None => "",
+            Desktop::Hyprland => "hyprland",
+            Desktop::Plasma => "plasma",
+            Desktop::Gnome => "gnome",
+        }
+    }
+
+    fn from_bits(b: u8) -> Desktop {
+        match b & 3 {
+            1 => Desktop::Hyprland,
+            2 => Desktop::Plasma,
+            3 => Desktop::Gnome,
+            _ => Desktop::None,
+        }
+    }
 }
 
 impl std::fmt::Debug for Account {
@@ -271,15 +305,16 @@ impl std::fmt::Debug for Account {
         f.debug_struct("Account")
             .field("name", &self.name)
             .field("autologin", &self.autologin)
+            .field("desktop", &self.desktop)
             .finish_non_exhaustive()
     }
 }
 
 impl Account {
-    /// `u8 flags` (bit 0: autologin), `u8 name length`, `u16 password
+    /// `u8 flags` (bit 0: autologin; bits 1 and 2: the [`Desktop`]), `u8 name length`, `u16 password
     /// length`, the name, the password; UTF-8.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut b = vec![self.autologin as u8, self.name.len() as u8];
+        let mut b = vec![self.autologin as u8 | (self.desktop as u8) << 1, self.name.len() as u8];
         b.extend_from_slice(&(self.password.len() as u16).to_le_bytes());
         b.extend_from_slice(self.name.as_bytes());
         b.extend_from_slice(self.password.as_bytes());
@@ -287,7 +322,7 @@ impl Account {
     }
 
     pub fn from_bytes(b: &[u8]) -> Option<Account> {
-        if b.len() < 4 || b[0] > 1 {
+        if b.len() < 4 || b[0] > 7 {
             return None;
         }
         let name_len = b[1] as usize;
@@ -298,7 +333,8 @@ impl Account {
         let a = Account {
             name: std::str::from_utf8(&b[4..4 + name_len]).ok()?.to_owned(),
             password: std::str::from_utf8(&b[4 + name_len..]).ok()?.to_owned(),
-            autologin: b[0] == 1,
+            autologin: b[0] & 1 == 1,
+            desktop: Desktop::from_bits(b[0] >> 1),
         };
         a.valid().then_some(a)
     }
@@ -710,6 +746,7 @@ mod tests {
             name: "ada".into(),
             password: "correct horse".into(),
             autologin: true,
+            desktop: Desktop::Plasma,
         };
         roundtrip(Frame::Account(a.clone()));
         assert!(!format!("{a:?}").contains("horse"));
@@ -718,6 +755,7 @@ mod tests {
                 name: name.into(),
                 password: password.into(),
                 autologin: false,
+                desktop: Desktop::None,
             }
             .valid()
         };

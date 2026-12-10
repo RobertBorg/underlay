@@ -202,12 +202,13 @@ unsafe extern "C" {
         features: u32,
         flags: u32,
     ) -> i32;
-    pub fn krun_add_virtiofs3(
+    pub fn krun_add_virtiofs4(
         ctx: u32,
         tag: *const c_char,
         path: *const c_char,
         shm_size: u64,
         read_only: bool,
+        semantics: u32,
     ) -> i32;
     pub fn krun_set_reset_exit_code(ctx: u32, code: u8) -> i32;
     pub fn krun_set_kernel(
@@ -241,3 +242,6 @@ pub unsafe fn write_name(s: &CStr, buf: *mut u8, len: usize) -> i32 {
     unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf, n) };
     n as i32
 }
+
+/// libkrun.h: ownership is whoever asks, permissions the host's.
+pub const KRUN_SEMANTICS_LINUX_SIMPLIFIED: u32 = 1;

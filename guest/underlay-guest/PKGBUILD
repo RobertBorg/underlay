@@ -2,11 +2,14 @@
 # pacing, growing the disk, the console font, making the first account, a
 # boot without waits, how libinput takes the Mac's trackpad, no sleep of
 # the guest's own, the Mac's battery, the app's packages as a pacman
-# repository, and Chromium's GPU flags.
-# No desktop: what to install is the user's choice.
+# repository, Chromium's GPU flags, and the desktops the app's first run
+# offers: setup-desktop installs one from Arch's repositories when asked,
+# with the starting configuration under desktop/. Nothing of a desktop is
+# a dependency: without the app's asking, what to install is the user's
+# choice.
 pkgname=underlay-guest
 pkgver=1
-pkgrel=14
+pkgrel=16
 pkgdesc="Settings for Arch Linux ARM running under Underlay"
 arch=('any')
 url="https://github.com/seg6/underlay"
@@ -29,8 +32,12 @@ source=('50-underlay-mesa.conf'
         'underlay-modules.conf'
         'sync-repo'
         'underlay-repo.service'
+        'mount-shares'
+        'underlay-shares.service'
+        'setup-desktop'
+        'underlay-session.sh'
         'chromium-flags.conf')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 50-underlay-mesa.conf "$pkgdir/etc/environment.d/50-underlay-mesa.conf"
@@ -48,5 +55,11 @@ package() {
   install -Dm644 underlay-modules.conf "$pkgdir/usr/lib/modules-load.d/underlay.conf"
   install -Dm755 sync-repo "$pkgdir/usr/lib/underlay/sync-repo"
   install -Dm644 underlay-repo.service "$pkgdir/usr/lib/systemd/system/underlay-repo.service"
+  install -Dm755 mount-shares "$pkgdir/usr/lib/underlay/mount-shares"
+  install -Dm644 underlay-shares.service "$pkgdir/usr/lib/systemd/system/underlay-shares.service"
   install -Dm644 chromium-flags.conf "$pkgdir/etc/chromium-flags.conf"
+  install -Dm755 setup-desktop "$pkgdir/usr/lib/underlay/setup-desktop"
+  install -Dm644 underlay-session.sh "$pkgdir/etc/profile.d/underlay-session.sh"
+  # A tree, which source= cannot name: straight from beside this file.
+  (cd "$startdir/desktop" && find . -type f -exec install -Dm644 {} "$pkgdir/usr/share/underlay/desktop/{}" \;)
 }

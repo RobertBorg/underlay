@@ -3,7 +3,9 @@
 # user's account here, before the console's login prompt appears. The app
 # asks for it on its first run and the agent hands it over in
 # /run/underlay/account (see account.rs in underlay-agent); without one,
-# from an app that did not ask, it is asked for on the console. The time
+# from an app that did not ask, it is asked for on the console. With the
+# account the app may name a desktop, which is set up here and now, on
+# this console (see setup-desktop). The time
 # zone is the Mac's, which the agent sets. Does nothing if an account
 # already exists (a development image, say).
 set -u
@@ -46,11 +48,13 @@ for ((i = 0; i < 200; i++)); do
     sleep 0.1
 done
 if [[ -e $account ]]; then
-    { read -r name; read -r autologin; IFS= read -r pw; } <"$account"
+    { read -r name; read -r autologin; read -r desktop; IFS= read -r pw; } <"$account"
     rm -f "$account"
     if [[ $name =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && ! getent passwd "$name" >/dev/null && [[ -n $pw ]] &&
         make_account "$name" "$pw" "$autologin"; then
         unset pw
+        # A set-up that fails says how to run it again; the account stands.
+        [[ -n $desktop ]] && { clear; /usr/lib/underlay/setup-desktop "$desktop" "$name"; }
         exit 0
     fi
     unset pw

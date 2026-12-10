@@ -1,0 +1,10 @@
+# Underlay's starting point for notifications; yours to change.
+font=Noto Sans 11
+background-color=#0d1014f0
+text-color=#d7dde6
+border-color=#ffffff1c
+border-size=1
+border-radius=10
+padding=12
+margin=12
+default-timeout=6000

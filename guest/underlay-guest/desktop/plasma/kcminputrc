@@ -1,0 +1,6 @@
+# Underlay's starting point: the trackpad as on the Mac. Yours to change
+# (System Settings, Touchpad).
+[Libinput][6900][320][Underlay Touchpad]
+NaturalScroll=true
+TapToClick=true
+ClickMethod=2

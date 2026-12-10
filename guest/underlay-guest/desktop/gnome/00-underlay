@@ -1,0 +1,8 @@
+# Underlay's defaults for GNOME; every one can be changed in Settings.
+[org/gnome/desktop/peripherals/touchpad]
+tap-to-click=true
+natural-scroll=true
+click-method='fingers'
+
+[org/gnome/mutter]
+experimental-features=['scale-monitor-framebuffer']

@@ -1,0 +1,24 @@
+* {
+    font-family: "Noto Sans", sans-serif;
+    font-size: 13px;
+    border: none;
+    min-height: 0;
+}
+window#waybar {
+    background: rgba(13, 16, 20, 0.72);
+    color: rgba(255, 255, 255, 0.82);
+}
+#workspaces button {
+    padding: 0 8px;
+    color: rgba(255, 255, 255, 0.45);
+    background: transparent;
+    border-radius: 0;
+}
+#workspaces button.active {
+    color: #35b4f0;
+}
+#window {
+    color: rgba(255, 255, 255, 0.5);
+}
+.modules-left { margin-left: 8px; }
+.modules-right { margin-right: 14px; }
