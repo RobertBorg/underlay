@@ -21,8 +21,43 @@ pub const PORT: u32 = 1100;
 /// newer host (and the other way round). Version 2 added [`Msg::Notch`],
 /// version 3 [`Msg::Power`], version 4 [`Msg::Clip`], version 5
 /// [`Msg::Prefs`], version 6 [`Msg::Account`], version 7 [`Msg::Sleep`]
-/// and [`Msg::Suspended`].
-pub const VERSION: u32 = 7;
+/// and [`Msg::Suspended`], version 8 [`Msg::Ports`].
+pub const VERSION: u32 = 8;
+
+/// The guest's TCP ports that something listens on, for the host to
+/// forward its own localhost to. All of them each time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ports {
+    /// The guest's address on the network the host gives it.
+    pub addr: [u8; 4],
+    /// The port a program in the guest listens on, which is the one to
+    /// open on the Mac, and the port at `addr` that reaches it: the same,
+    /// or the agent's relay for a program that listens on the guest's
+    /// localhost alone.
+    pub ports: Vec<(u16, u16)>,
+}
+
+impl Ports {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.addr.to_vec();
+        for (port, target) in &self.ports {
+            out.extend_from_slice(&port.to_le_bytes());
+            out.extend_from_slice(&target.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Ports> {
+        if b.len() < 4 || !b.len().is_multiple_of(4) {
+            return None;
+        }
+        let pair = |c: &[u8]| (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]]));
+        Some(Ports {
+            addr: [b[0], b[1], b[2], b[3]],
+            ports: b[4..].chunks(4).map(pair).collect(),
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -54,6 +89,9 @@ pub enum Msg {
     /// Guest to host: the guest is suspended, after [`Msg::Sleep`] or by
     /// itself, until the next [`Msg::SetTime`].
     Suspended,
+    /// Guest to host: the ports something in the guest listens on (see
+    /// [`Ports`]); sent on connecting and whenever they change.
+    Ports(Ports),
 }
 
 const HELLO: u16 = 1;
@@ -66,6 +104,7 @@ const PREFS: u16 = 7;
 const ACCOUNT: u16 = 8;
 const SLEEP: u16 = 9;
 const SUSPENDED: u16 = 10;
+const PORTS: u16 = 11;
 
 impl Msg {
     /// The message's name, for logs that should not hold a copy's bytes.
@@ -81,6 +120,7 @@ impl Msg {
             Msg::Account(_) => "account",
             Msg::Sleep => "sleep",
             Msg::Suspended => "suspended",
+            Msg::Ports(_) => "ports",
         }
     }
 
@@ -91,6 +131,7 @@ impl Msg {
         let clip;
         let prefs;
         let account;
+        let ports;
         let (kind, payload): (u16, &[u8]) = match self {
             Msg::Hello { version } => (HELLO, &version.to_le_bytes()),
             Msg::PowerOff => (POWER_OFF, &[]),
@@ -116,6 +157,10 @@ impl Msg {
             Msg::Account(a) => {
                 account = a.to_bytes();
                 (ACCOUNT, &account)
+            }
+            Msg::Ports(p) => {
+                ports = p.to_bytes();
+                (PORTS, &ports)
             }
         };
         out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -154,6 +199,7 @@ impl Msg {
             (ACCOUNT, _) => Msg::Account(Account::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (SLEEP, 0) => Msg::Sleep,
             (SUSPENDED, 0) => Msg::Suspended,
+            (PORTS, _) => Msg::Ports(Ports::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER | SLEEP | SUSPENDED, _) => {
                 return Err(Error::BadAgentPayload(kind));
             }
@@ -173,6 +219,10 @@ mod tests {
             Msg::Hello { version: VERSION },
             Msg::Clip(Clip::chunks(4, "text/plain;charset=utf-8", "héllo".as_bytes())[0].clone()),
             Msg::PowerOff,
+            Msg::Ports(Ports {
+                addr: [192, 168, 127, 2],
+                ports: vec![(3000, 3000), (8080, 41234)],
+            }),
             Msg::Sleep,
             Msg::Suspended,
             Msg::Account(Account {

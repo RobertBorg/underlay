@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/underlay-agent", "crates/underlay-bench", "crates/underlay-proto", "crates/underlayd"]
+members = ["crates/underlay-agent", "crates/underlay-bench", "crates/underlay-cli", "crates/underlay-proto", "crates/underlayd"]
 resolver = "3"
 
 [workspace.package]

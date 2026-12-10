@@ -23,6 +23,10 @@ final class SettingsModel: ObservableObject {
     @Published var shares: [SharedFolder] { didSet { Config.shares = shares } }
     @Published var clipToLinux: Bool { didSet { Config.clipboardToLinux = clipToLinux } }
     @Published var clipToMac: Bool { didSet { Config.clipboardToMac = clipToMac } }
+    @Published var forwardPorts: Bool { didSet { Config.forwardPorts = forwardPorts } }
+    @Published var openOnMac: Bool { didSet { Config.openOnMac = openOnMac } }
+    @Published var commandInstalled = Bundled.commandInstalled
+    @Published var commandFailure: String?
     @Published var followTimeZone: Bool { didSet { d.set(followTimeZone, forKey: "followTimeZone"); onPrefs() } }
     @Published var followScrolling: Bool { didSet { d.set(followScrolling, forKey: "followScrolling"); onPrefs() } }
     @Published var guestSleepsMac: Bool { didSet { d.set(guestSleepsMac, forKey: "guestSleepsMac") } }
@@ -61,6 +65,8 @@ final class SettingsModel: ObservableObject {
         shares = Config.shares
         clipToLinux = Config.clipboardToLinux
         clipToMac = Config.clipboardToMac
+        forwardPorts = Config.forwardPorts
+        openOnMac = Config.openOnMac
         followTimeZone = flag("followTimeZone", true)
         followScrolling = flag("followScrolling", true)
         guestSleepsMac = SleepWatch.guestSleepsMac
@@ -296,6 +302,38 @@ private struct SharingTab: View {
             Section("Clipboard") {
                 Toggle("What I copy on the Mac can be pasted in Linux", isOn: $model.clipToLinux)
                 Toggle("What I copy in Linux can be pasted on the Mac", isOn: $model.clipToMac)
+            }
+            Section {
+                Toggle("Servers in Linux answer at localhost on the Mac", isOn: $model.forwardPorts)
+                Toggle("Linux can open web addresses and show shared files on the Mac", isOn: $model.openOnMac)
+            } header: {
+                Text("Network and Finder")
+            } footer: {
+                Text("A program listening on a port in Linux (1024 and up) is reached at localhost and the same port on this Mac, and from nowhere else. In Linux, mac-open opens a web address in the Mac's browser or shows a file from a shared folder in the Finder. Both apply at the next start of Linux.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if Bundled.isBundle {
+                Section {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("The underlay command")
+                            Text(model.commandFailure ?? (model.commandInstalled
+                                ? "Installed at \(Bundled.commandLink.path)."
+                                : "Not installed. It is linked at \(Bundled.commandLink.path)."))
+                                .font(.callout).foregroundStyle(model.commandFailure == nil ? Color.secondary : Color.red)
+                        }
+                        Spacer()
+                        Button(model.commandInstalled ? "Install Again" : "Install") {
+                            model.commandFailure = Bundled.installCommand()
+                            model.commandInstalled = Bundled.commandInstalled
+                        }
+                    }
+                } header: {
+                    Text("Terminal")
+                } footer: {
+                    Text("In the Mac's terminal, underlay opens a shell in the running Linux, and underlay followed by a command runs it there: with the terminal, or with pipes. From a shared folder it starts in the same folder.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             RestartNote(model: model)
         }

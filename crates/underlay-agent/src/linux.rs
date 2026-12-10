@@ -20,12 +20,15 @@ pub fn main() {
     follow.start();
     let suspend = crate::suspend::Suspend::default();
     suspend.start();
+    let ports = crate::ports::Ports::default();
+    ports.start();
+    crate::exec::start();
     let mut wait = Duration::from_secs(1);
     loop {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn, &bus, &mut supplies, &sessions, &follow, &suspend) {
+                match serve(conn, &bus, &mut supplies, &sessions, &follow, &suspend, &ports) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -40,6 +43,11 @@ pub fn main() {
 }
 
 fn connect() -> Result<File> {
+    connect_to(agent::PORT)
+}
+
+/// A vsock connection to the host.
+pub fn connect_to(port: u32) -> Result<File> {
     // SAFETY: socket(2) with constant arguments; the descriptor is owned
     // right away.
     let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
@@ -52,7 +60,7 @@ fn connect() -> Result<File> {
     let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
     addr.svm_family = libc::AF_VSOCK as libc::sa_family_t;
     addr.svm_cid = libc::VMADDR_CID_HOST;
-    addr.svm_port = agent::PORT;
+    addr.svm_port = port;
     // SAFETY: addr is a sockaddr_vm of the size passed.
     let r = unsafe {
         libc::connect(
@@ -74,6 +82,7 @@ fn serve(
     sessions: &crate::sessions::Sessions,
     follow: &crate::prefs::Follow,
     suspend: &crate::suspend::Suspend,
+    ports: &crate::ports::Ports,
 ) -> Result<()> {
     let mut out = Vec::new();
     Msg::Hello {
@@ -95,7 +104,10 @@ fn serve(
     sessions.set_host(conn.try_clone().ok().filter(|_| version >= 4));
     // A host before protocol 7 does not sleep on the guest's word.
     suspend.set_host(conn.try_clone().ok().filter(|_| version >= 7));
+    // A host before protocol 8 forwards no ports.
+    ports.set_host(conn.try_clone().ok().filter(|_| version >= 8));
     let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, suspend);
+    ports.set_host(None);
     sessions.set_host(None);
     suspend.set_host(None);
     served
@@ -118,7 +130,7 @@ fn serve_messages(
                 suspend.woke();
             }
             Msg::Sleep => suspend.mac_sleeping(),
-            Msg::Suspended => bail!("the host sent a message that is the guest's to send"),
+            Msg::Suspended | Msg::Ports(_) => bail!("the host sent a message that is the guest's to send"),
             Msg::Notch(n) => {
                 let _ = bus.send(n);
             }

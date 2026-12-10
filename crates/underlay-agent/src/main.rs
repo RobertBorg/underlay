@@ -3,7 +3,9 @@
 //! whatever holds the power key, set the clock after the Mac slept, and
 //! keep the guest's battery the Mac's (see `power`), and share the clipboard
 //! of every Wayland session with the Mac's (see `sessions`), and follow the
-//! Mac's time zone and scrolling direction (see `prefs`). What a desktop
+//! Mac's time zone and scrolling direction (see `prefs`), and tell the host
+//! which ports are listened on (see `ports`), and run the commands the
+//! Mac's `underlay` asks for (see `exec`). What a desktop
 //! may want from the host (the notch) it publishes on the system bus as
 //! `org.underlay.Host`.
 //!
@@ -17,7 +19,13 @@ mod bus;
 #[cfg(target_os = "linux")]
 mod clipboard;
 #[cfg(target_os = "linux")]
+mod exec;
+#[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod open;
+#[cfg(target_os = "linux")]
+mod ports;
 #[cfg(target_os = "linux")]
 mod power;
 #[cfg(target_os = "linux")]
@@ -33,7 +41,15 @@ fn main() {
     // `underlay-agent clipboard` is one session's clipboard, started by the
     // agent as that session's user.
     #[cfg(target_os = "linux")]
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().collect();
+    // As `mac-open`, a link to this program: the guest's command that has
+    // the Mac open something.
+    #[cfg(target_os = "linux")]
+    if args.first().is_some_and(|a| a.ends_with("mac-open")) {
+        open::main(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    match args.get(1).map(String::as_str) {
         Some("clipboard") => clipboard::main(),
         // One session's scrolling direction, as that session's user.
         Some("scroll") => scroll::main(),

@@ -17,7 +17,9 @@ It boots to a login prompt in under a second and runs a Wayland desktop
 at the panel's 120 Hz on the Mac's GPU (Vulkan through Venus, GL through
 Zink), with the keyboard, the trackpad as a multitouch touchpad, sound,
 the microphone, the network, the battery, the clipboard and the Mac's
-time zone. Not there yet: Touch ID, the camera, hardware video decoding,
+time zone. A server started in Linux answers at `localhost` on the Mac,
+`underlay` in the Mac's terminal runs a command in Linux, and `mac-open`
+in Linux opens a web address or shows a shared file on the Mac. Not there yet: Touch ID, the camera, hardware video decoding,
 and a signed release; see the documents for what each part does today.
 
 ```sh

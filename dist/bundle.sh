@@ -1,5 +1,6 @@
 #!/bin/bash
-# Assembles Underlay.app: the app, underlayd and gvproxy as helpers, the
+# Assembles Underlay.app: the app, underlayd, gvproxy and the underlay
+# command as helpers, the
 # vendored libraries with every non-system library they load, the Vulkan
 # driver's manifest, the guest image packed for first run, our guest
 # packages as a pacman repository the guest updates from, and Metal shader
@@ -30,7 +31,7 @@ c=$app/Contents
 mkdir -p "$c/MacOS" "$c/Helpers" "$c/Frameworks" "$c/Resources/vulkan"
 
 cp "$root/host/.build/release/Underlay" "$c/MacOS/Underlay"
-cp "$root/target/release/underlayd" "$prefix/bin/gvproxy" "$c/Helpers/"
+cp "$root/target/release/underlayd" "$root/target/release/underlay" "$prefix/bin/gvproxy" "$c/Helpers/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 cat > "$c/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -167,7 +168,7 @@ fi
 # new app to it each time, one signed with the same certificate is not.
 sign=(-s "${SIGN_IDENTITY:--}" -f)
 [ -n "${SIGN_KEYCHAIN:-}" ] && sign+=(--keychain "$SIGN_KEYCHAIN")
-for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy"; do
+for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy" "$c/Helpers/underlay"; do
     codesign "${sign[@]}" "$f" 2>/dev/null
 done
 codesign "${sign[@]}" --entitlements "$root/dist/underlayd.entitlements" "$c/Helpers/underlayd"

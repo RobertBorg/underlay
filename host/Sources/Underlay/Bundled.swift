@@ -3,6 +3,8 @@
 // network comes from the bundled gvproxy.
 //
 //   Contents/Helpers/underlayd, gvproxy
+//   Contents/Helpers/underlay             the command for the Mac's terminal
+//                                         (crates/underlay-cli)
 //   Contents/Frameworks/*.dylib
 //   Contents/Resources/vulkan/kosmickrisp_icd.json
 //   Contents/Resources/disk.img.lzfse     the image, packed by --pack-image,
@@ -32,6 +34,7 @@ enum Bundled {
 
     static var underlayd: URL { contents.appendingPathComponent("Helpers/underlayd") }
     static var gvproxy: URL { contents.appendingPathComponent("Helpers/gvproxy") }
+    static var command: URL { contents.appendingPathComponent("Helpers/underlay") }
     static var icd: URL { contents.appendingPathComponent("Resources/vulkan/kosmickrisp_icd.json") }
     static var packedImage: URL { contents.appendingPathComponent("Resources/disk.img.lzfse") }
     static var repo: URL { contents.appendingPathComponent("Resources/repo") }
@@ -117,7 +120,10 @@ enum Bundled {
         let p = Process()
         p.executableURL = gvproxy
         let ssh = ProcessInfo.processInfo.environment["UNDERLAY_SSH_PORT"] ?? "-1"
+        // Its API socket is for underlayd, which forwards the Mac's
+        // localhost to the guest's ports through it.
         p.arguments = ["-listen-vfkit", "unixgram://\(sock.path)", "-ssh-port", ssh,
+                       "-listen", "unix://\(dir.appendingPathComponent("api.sock").path)",
                        "-pid-file", dir.appendingPathComponent("gvproxy.pid").path]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
@@ -153,6 +159,38 @@ enum Bundled {
         }
     }
 
+    /// Where the `underlay` command is linked for the terminal to find.
+    static let commandLink = URL(fileURLWithPath: "/usr/local/bin/underlay")
+
+    static var commandInstalled: Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: commandLink.path)) == command.path
+    }
+
+    /// Links the command into /usr/local/bin, which is on every shell's
+    /// path; with an administrator's password where the folder is not the
+    /// user's to write. Returns what went wrong, if anything.
+    static func installCommand() -> String? {
+        let fm = FileManager.default
+        let dir = commandLink.deletingLastPathComponent()
+        if fm.isWritableFile(atPath: dir.path) {
+            try? fm.removeItem(at: commandLink)
+            do { try fm.createSymbolicLink(at: commandLink, withDestinationURL: command) } catch {
+                return error.localizedDescription
+            }
+            return nil
+        }
+        // Paths in single quotes for the shell, the whole in double for AppleScript.
+        let quote = { (s: String) in "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let shell = "mkdir -p \(quote(dir.path)) && ln -sfn \(quote(command.path)) \(quote(commandLink.path))"
+        let source = "do shell script \"\(shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges"
+        var failure: NSDictionary?
+        NSAppleScript(source: source)?.executeAndReturnError(&failure)
+        guard let failure else { return nil }
+        // Cancelled at the password: not a failure to report.
+        if (failure[NSAppleScript.errorNumber] as? Int) == -128 { return nil }
+        return failure[NSAppleScript.errorMessage] as? String ?? "the link could not be made"
+    }
+
     private static func isGvproxy(_ pid: Int32) -> Bool {
         var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return false }
@@ -169,6 +207,12 @@ enum Bundled {
         }
         // The Mac's folders the settings share, for /mnt/mac in the guest.
         args += Config.shareArguments
+        // Beside the network's socket, in the app's own folder: where the
+        // `underlay` command finds the machine, and gvproxy's API.
+        let dir = net.deletingLastPathComponent()
+        args += ["--exec", dir.appendingPathComponent("exec.sock").path]
+        if Config.forwardPorts { args += ["--forward", dir.appendingPathComponent("api.sock").path] }
+        if Config.openOnMac { args += ["--host-open"] }
         // Every shader the guest has needed, compiled again at each start.
         args += ["--shader-log", support.appendingPathComponent("shaders").path]
         if FileManager.default.fileExists(atPath: shaderSeeds.path) {

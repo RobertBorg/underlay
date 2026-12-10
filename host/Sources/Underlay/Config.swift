@@ -84,6 +84,20 @@ enum Config {
         set { d.set(newValue, forKey: "clipboardToMac") }
     }
 
+    /// The Mac's localhost reaches what listens in Linux (underlayd,
+    /// forward.rs). On unless switched off; read at each start.
+    static var forwardPorts: Bool {
+        get { flag("forwardPorts", default: true) }
+        set { d.set(newValue, forKey: "forwardPorts") }
+    }
+
+    /// Linux may have the Mac open a web address or show a shared file in
+    /// the Finder (`mac-open` there; underlayd, hostopen.rs). Likewise.
+    static var openOnMac: Bool {
+        get { flag("openOnMac", default: true) }
+        set { d.set(newValue, forKey: "openOnMac") }
+    }
+
     /// Opening the app at login, which macOS keeps (System Settings,
     /// General, Login Items). Off unless switched on.
     static var startAtLogin: Bool {

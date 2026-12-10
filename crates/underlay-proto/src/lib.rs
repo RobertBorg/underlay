@@ -19,6 +19,7 @@
 pub mod agent;
 pub mod clip;
 pub mod display;
+pub mod exec;
 
 pub use clip::Clip;
 

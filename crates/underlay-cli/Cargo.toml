@@ -1,0 +1,20 @@
+[package]
+name = "underlay-cli"
+description = "The underlay command: runs a command in the Linux machine from the Mac's terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "underlay"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+underlay-proto = { path = "../underlay-proto" }
+
+[lints]
+workspace = true

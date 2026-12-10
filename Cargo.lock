@@ -1148,6 +1148,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "underlay-cli"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "underlay-proto",
+]
+
+[[package]]
 name = "underlay-proto"
 version = "0.1.0"
 

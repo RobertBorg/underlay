@@ -38,6 +38,7 @@ crates build for `aarch64-unknown-linux-gnu`.
 | Path | Contents | State |
 |---|---|---|
 | `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, the notch on the system bus (`org.underlay.Host`), the Mac's battery into `BAT0`, the clipboard of every Wayland session (decision 14), later Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock, notch, battery, clipboard |
+| `crates/underlay-cli` | The `underlay` command for the Mac's terminal: a command or a shell in the running guest | runs commands with a terminal or pipes |
 | `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames`, `boot`, `gpu` |
 | `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointers, touchpad, the guest's cursor |
 | `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel, agent channel |
@@ -280,6 +281,43 @@ server; `pipewire`, `wireplumber` and `pipewire-pulse` find the card as
 a stereo sink and source. The microphone is the Mac's default input, in
 use only while something in the guest records; macOS asks once for
 access, and records silence if it is denied.
+
+## The Mac and Linux together
+
+Three things make the two feel like one machine; each is a switch in the
+settings' Sharing tab, read when Linux starts.
+
+**Ports.** The agent reads `/proc/net/tcp` and `tcp6` every second and
+tells `underlayd` what listens, 1024 and up (`ports.rs`; agent protocol
+8). `underlayd` asks gvproxy, through its API socket (`--forward`), to
+listen on the Mac's `127.0.0.1` at the same port and pass connections to
+the guest (`forward.rs`), and to stop when the listener goes. So
+`python -m http.server` in Linux answers at `localhost:8000` in the Mac's
+browser. A program that listens on the guest's localhost alone, as most
+development servers do, cannot be reached from the network; the agent
+relays for it from a port of its own. A port something on the Mac already
+has stays the Mac's, and the log says so once.
+
+**`underlay`.** `Contents/Helpers/underlay` (`crates/underlay-cli`; the
+settings link it into `/usr/local/bin`) runs a command in the running
+guest: `underlay` alone is a login shell, `underlay make -j8` a command
+with the terminal, `tar c . | underlay tar x` one with pipes, and the exit
+status is the command's. The agent listens on vsock port 1101, and libkrun
+gives the host a Unix socket whose connections arrive there
+(`--exec PATH`, in the app's folder in the temporary directory, where the
+command looks). The agent starts the command with `systemd-run` as the
+guest's first account (`-u NAME` for another), in its login shell, with
+the session's bus and Wayland display when there is one, so a program with
+a window opens on the desktop. Run from a folder the Mac shares, the
+command starts in that folder under `/mnt/mac`. `UNDERLAY_EXEC=PATH` names
+the socket of a VM started by hand.
+
+**`mac-open`.** In the guest, `mac-open https://…` opens a web address in
+the Mac's browser, and `mac-open PATH` (or nothing, for the folder you are
+in) shows a file or folder of a shared folder in the Finder. It is the
+agent's binary under another name; it connects to vsock port 1102, which
+`underlayd --host-open` listens on (`hostopen.rs`), and `docs/SECURITY.md`
+says what the host will and will not do for it.
 
 ## First run
 

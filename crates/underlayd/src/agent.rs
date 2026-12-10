@@ -32,6 +32,8 @@ pub struct Agent {
     version: Mutex<u32>,
     /// The app, for what the guest sends it (its clipboard).
     app: Mutex<Option<UnixStream>>,
+    /// The Mac's localhost forwarded to the guest's ports, where asked for.
+    forward: Mutex<Option<crate::forward::Forward>>,
 }
 
 impl Agent {
@@ -52,6 +54,7 @@ impl Agent {
             clip: Mutex::new(Vec::new()),
             version: Mutex::new(0),
             app: Mutex::new(None),
+            forward: Mutex::new(None),
         }));
         std::thread::Builder::new()
             .name("agent".into())
@@ -118,13 +121,19 @@ impl Agent {
         for c in clip.into_iter().filter(|_| version >= 4) {
             self.send(Msg::Clip(c));
         }
-        // After hello the agent sends only its clipboard, for the app.
+        // After hello the agent sends its clipboard, for the app, that it
+        // is suspended, and its listening ports.
         let gone = loop {
             match read_msg(&mut s, &mut buf) {
                 Ok(Some(Msg::Clip(c))) => self.to_app(Frame::Clip(c)),
                 Ok(Some(Msg::Suspended)) => {
                     log::info!("agent: the guest is suspended");
                     self.to_app(Frame::Suspended);
+                }
+                Ok(Some(Msg::Ports(p))) => {
+                    if let Some(f) = self.forward.lock().unwrap().as_ref() {
+                        f.update(&p);
+                    }
                 }
                 Ok(Some(m)) => log::warn!("agent: ignoring {m:?}"),
                 other => break other,
@@ -136,6 +145,12 @@ impl Agent {
         }
         log::info!("agent: disconnected");
         gone.map(|_| ())
+    }
+
+    /// Forwards the Mac's localhost to the guest's listening ports through
+    /// gvproxy's API socket at `api`.
+    pub fn set_forward(&self, api: PathBuf) {
+        *self.forward.lock().unwrap() = Some(crate::forward::Forward::new(api));
     }
 
     /// Where what the guest sends the app goes: a second handle on the

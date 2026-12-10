@@ -8,6 +8,8 @@
 mod agent;
 mod control;
 mod display;
+mod forward;
+mod hostopen;
 mod input;
 mod krun;
 mod mach;
@@ -73,6 +75,20 @@ struct Args {
     /// TAG=PATH. The app shares its package repository this way.
     #[arg(long = "share-ro")]
     shares_ro: Vec<String>,
+    /// gvproxy's API socket (its -listen): the Mac's localhost is then
+    /// forwarded to every port something in the guest listens on.
+    #[arg(long)]
+    forward: Option<PathBuf>,
+    /// A socket to make, whose connections reach the guest's agent: the
+    /// `underlay` command runs commands in the guest through it. The
+    /// shared folders are listed beside it, in PATH.shares, for that
+    /// command to place itself.
+    #[arg(long)]
+    exec: Option<PathBuf>,
+    /// Lets the guest have the Mac open a web address, or show a shared
+    /// file in the Finder (`mac-open` there).
+    #[arg(long)]
+    host_open: bool,
     /// Where the guest console goes.
     #[arg(long)]
     console: Option<PathBuf>,
@@ -278,6 +294,40 @@ fn main() -> Result<()> {
             krun::krun_add_vsock_port(ctx, underlay_proto::agent::PORT, agent_path.as_ptr()),
         )?
     };
+    if let Some(api) = &args.forward {
+        agent.set_forward(api.clone());
+    }
+    // The Mac's folders the guest has, by the name under /mnt/mac.
+    let mac_shares: Vec<(String, PathBuf)> = args
+        .shares
+        .iter()
+        .chain(&args.shares_ro)
+        .filter_map(|s| s.split_once('='))
+        .filter_map(|(tag, path)| Some((tag.strip_prefix("mac-")?.to_string(), PathBuf::from(path))))
+        .collect();
+    if let Some(path) = &args.exec {
+        let _ = std::fs::remove_file(path);
+        let list: String = mac_shares.iter().map(|(name, path)| format!("{name}\t{}\n", path.display())).collect();
+        let mut beside = path.clone().into_os_string();
+        beside.push(".shares");
+        std::fs::write(&beside, list).with_context(|| format!("writing {}", Path::new(&beside).display()))?;
+        let path = cstr(path)?;
+        unsafe {
+            k(
+                "krun_add_vsock_port2",
+                krun::krun_add_vsock_port2(ctx, underlay_proto::exec::PORT, path.as_ptr(), true),
+            )?
+        };
+    }
+    if args.host_open {
+        let path = cstr(&hostopen::listen(mac_shares)?)?;
+        unsafe {
+            k(
+                "krun_add_vsock_port",
+                krun::krun_add_vsock_port(ctx, underlay_proto::exec::OPEN_PORT, path.as_ptr()),
+            )?
+        };
+    }
     let shares = args.shares.iter().map(|s| (s, false));
     for (share, read_only) in shares.chain(args.shares_ro.iter().map(|s| (s, true))) {
         let (tag, path) = share

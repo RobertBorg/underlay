@@ -6,8 +6,8 @@ host must hold whatever the guest could compromise.
 
 ## What the guest can make the host do
 
-The host acts only on requests that arrive on the agent's vsock port or on
-the `virtio-macbridge` command queue. Each is listed here before it is
+The host acts only on requests that arrive on the agent's vsock port, on
+the `mac-open` vsock port, or on the `virtio-macbridge` command queue. Each is listed here before it is
 built; the host never runs a command the guest supplied.
 
 | Request | From | Authenticated | Rate limit | State |
@@ -15,6 +15,14 @@ built; the host never runs a command the guest supplied.
 | Hello (the agent's protocol version) | agent vsock | no: it only lowers the version the host speaks | one per connection | built |
 | Suspended (the guest's suspend reached its sleep) | agent vsock | no: root in the guest, or whoever logind lets suspend | the Mac is put to sleep at most once in 30 s; off with `guestSleepsMac` | built |
 | Clip (the guest's copy) | agent vsock | no: any guest process that can set the selection | none; one copy kept, up to 32 MiB, replaced by the next | built |
+| Ports (what listens in the guest) | agent vsock | no: root in the guest | the Mac's `127.0.0.1` only, ports 1024 and up, to the guest's own address only; at most 128; off with `forwardPorts` | built |
+| Open (a web address, or a path in a shared folder) | `mac-open` vsock | no: any guest process | http and https only; a path is shown in the Finder, never opened, and only inside a share after links are resolved; one in 300 ms; off with `openOnMac` | built |
+
+A forwarded port is a way in to a program the guest chose to listen with,
+from this Mac's own programs and nothing else: gvproxy listens on
+`127.0.0.1`, never on the Mac's other addresses. Showing a file in the
+Finder runs nothing; opening it would run whatever the guest wrote into a
+share, so the host does not.
 
 The guest's copy reaches the Mac's pasteboard only when the user leaves
 the app (decision 14), so a guest cannot write the pasteboard behind the
@@ -24,6 +32,12 @@ copy reaches the guest only when the user comes to it.
 Everything else on the agent's port goes from host to guest (power-off,
 clock, notch, battery, the Mac's time zone and scrolling, the first
 account, the Mac's sleep); the host ignores any other message from the guest.
+
+The other way, the `underlay` command on the Mac runs commands in the
+guest as any of its accounts. It reaches the agent through a socket in the
+app's own folder in the user's temporary directory (mode 0700), so whoever
+can run it is the Mac's user; the agent takes commands from the host's
+vsock address alone.
 
 ## What the host gives the guest
 
