@@ -220,6 +220,9 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func startVM(_ arguments: [String]) {
+        if let i = arguments.firstIndex(of: "--shader-log"), i + 1 < arguments.count {
+            Stutter.shaderLog = URL(fileURLWithPath: arguments[i + 1])
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: options.underlayd)
         p.arguments = arguments
@@ -363,7 +366,15 @@ final class App: NSObject, NSApplicationDelegate {
         win.view.overlay.show(capture.on)
         display.setLayer(win.view.tiles, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         windows[slot] = win
+        showHUD(slot)
         win.makeKeyAndOrderFront(nil)
+    }
+
+    /// The stutter figures over a screen, as the "hud" default says.
+    func showHUD(_ slot: Int) {
+        windows[slot]?.view.hud.show(UserDefaults.standard.bool(forKey: "hud")) { [weak self] in
+            self?.pacers[slot]?.meter
+        }
     }
 
     func close(_ slot: Int) {
@@ -381,7 +392,8 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// The app's own shortcuts, Ctrl-Opt-Cmd with: Q shuts the guest down
-    /// and quits, H hides Underlay to get back to macOS.
+    /// and quits, H hides Underlay to get back to macOS, F shows or hides
+    /// the stutter figures.
     func chord(_ e: NSEvent) -> Bool {
         guard e.modifierFlags.isSuperset(of: [.control, .option, .command]) else { return false }
         switch e.keyCode {
@@ -389,6 +401,10 @@ final class App: NSObject, NSApplicationDelegate {
             stop()
         case 0x04:
             NSApp.hide(nil)
+        case 0x03:
+            let on = !UserDefaults.standard.bool(forKey: "hud")
+            UserDefaults.standard.set(on, forKey: "hud")
+            for slot in windows.keys { showHUD(slot) }
         default:
             return false
         }

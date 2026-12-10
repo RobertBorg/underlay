@@ -9,6 +9,8 @@ final class Pacer: NSObject {
     private struct Applied { var generation: UInt32; var index: UInt32; var seq: UInt64; var at: UInt64 }
 
     let scanout: UInt32
+    /// What the guest showed when, for the stutter figures.
+    let meter: Stutter.Meter
     private let send: (Data) -> Void
     private let lock = NSLock()
     /// The two newest frames, newest last.
@@ -20,6 +22,7 @@ final class Pacer: NSObject {
 
     init(scanout: UInt32, view: NSView, send: @escaping (Data) -> Void) {
         self.scanout = scanout
+        self.meter = Stutter.Meter(scanout: scanout)
         self.send = send
         super.init()
         let link = view.displayLink(target: self, selector: #selector(tick))
@@ -73,6 +76,7 @@ final class Pacer: NSObject {
         }
         lock.unlock()
         if let r = report {
+            meter.frame(vsync: vsync, period: UInt64(period))
             send(Proto.shown(scanout: scanout, generation: r.generation, index: r.index, periodNs: period, seq: r.seq, hostTime: vsync))
         }
     }

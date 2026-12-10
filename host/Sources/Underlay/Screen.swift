@@ -9,6 +9,8 @@ final class ScreenView: NSView {
     let overlay = CursorOverlay()
     /// The guest's screen.
     let tiles = Tiles()
+    /// Frame rate and stutter, on request.
+    let hud = StutterHUD()
     /// A cursor of transparent pixels. An image with a size and no pixels
     /// can come out as the arrow.
     private let blank: NSCursor = {
@@ -31,6 +33,7 @@ final class ScreenView: NSView {
         layer!.isOpaque = true
         layer!.addSublayer(tiles.layer)
         layer!.addSublayer(overlay.layer)
+        layer!.addSublayer(hud.layer)
         layerContentsRedrawPolicy = .never
         // The trackpad's touches, for the guest's touchpad. Resting ones
         // (a palm, a thumb waiting to click) macOS keeps to itself.
@@ -93,6 +96,7 @@ final class ScreenView: NSView {
         super.layout()
         tiles.relayout()
         overlay.relayout()
+        hud.place(in: bounds, scale: window?.backingScaleFactor ?? 2)
     }
 
     private func move(_ e: NSEvent) {

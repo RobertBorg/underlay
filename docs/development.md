@@ -121,9 +121,13 @@ On first boot the guest asks for a user name, a password and a time zone
 on the console; that user can use sudo, and root stays locked. Nothing
 else is installed: no desktop, no display manager.
 
-Every key goes to the guest, Cmd-Q included. The app keeps two chords:
+Every key goes to the guest, Cmd-Q included. The app keeps three chords:
 Ctrl-Opt-Cmd-Q shuts the guest down and quits, Ctrl-Opt-Cmd-H hides the
-app to get back to macOS. With the Accessibility permission (asked once,
+app to get back to macOS, and Ctrl-Opt-Cmd-F shows or hides the frame
+rate and stutter figures (`Stutter.swift`) at the top right. Whether or
+not they show, every hitch, a gap in frames that came at the full rate
+on both sides, goes to the app's log as `hitch on screen N`, marked when
+a shader compile came with it. With the Accessibility permission (asked once,
 on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
 Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
 An ad hoc signed build is a new app to macOS each time, so the permission
