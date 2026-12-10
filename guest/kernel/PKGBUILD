@@ -9,7 +9,7 @@ _srcname=linux-7.3
 _kernelname=${pkgbase#linux}
 _desc="Underlay guest (Arch Linux ARM linux-aarch64 with virtio changes)"
 pkgver=7.3.8
-pkgrel=9
+pkgrel=10
 arch=('aarch64')
 url="http://www.kernel.org/"
 license=('GPL-2.0-only')
@@ -43,7 +43,7 @@ sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953'
             'd516eb009e0940e97952094a2f07e98aac517b1d1b67345c6b009a3deeecb3c8'
             '9483116dbb74a4dda801e343fbf1668756f523ff4b850fc0082e7bb87a5c986f'
             'ab18532b33f0d93b1b2ee2a9eaa97406eb06b3bf9c226a015808489f329d3897'
-            '980f035b2466150fba7eeee12523a893badb62ef992cfba91082f2ca83d1821c'
+            'ed67892e9a3cbf0e1d31ed2892b69bef6b50e71c0c55f6afdd4541210488e105'
             '73fdca55e375b3f44831b010242a0c28dd389d8085c06abb4b5d75b2ed4c2372')
 
 prepare() {
