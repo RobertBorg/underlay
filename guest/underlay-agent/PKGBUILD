@@ -2,7 +2,7 @@
 # (crates/underlay-agent): makepkg runs here, in a checkout of the repo.
 pkgname=underlay-agent
 pkgver=0.1.0
-pkgrel=6
+pkgrel=7
 pkgdesc="Underlay's guest agent: power off, the clock, the Mac's battery, clipboard, time zone and scrolling, and the notch on the system bus"
 arch=('aarch64')
 url="https://github.com/seg6/underlay"

@@ -419,3 +419,33 @@ GNOME, which has neither, gets no clipboard. Copies cross in chunks under
 the protocol's frame size, up to 32 MiB.
 
 `defaults write <bundle id> clipboard -bool NO` turns it off.
+
+## 15. Suspend is logind's; the sleep is the Mac's
+
+*2026-12-10*
+
+The guest cannot sleep: a real suspend resets its virtio devices for
+good. Sleep was therefore off in the guest, and the Mac's own sleep
+simply stopped it. That left two things a laptop does undone. Closing the
+lid did not lock the session, because no locker heard of a suspend; and
+`systemctl suspend`, a desktop's suspend button and an idle daemon's
+timeout all failed.
+
+Both go through logind now, which is what lockers and idle daemons listen
+to, and only the step that would write `/sys/power/state` is replaced:
+`systemd-suspend.service` runs `underlay-agent suspend`, which has the
+agent tell the host that the guest is suspended and returns when the host
+reports the wake. A suspend that starts in the guest makes the app put
+the Mac to sleep. A sleep that starts on the Mac (the lid, the menu, the
+idle timer) is held while the agent asks logind to suspend, and let go
+when the same message arrives, or after eight seconds without it. The
+guest's clocks stop with its vCPUs, so the suspend looks to it as long as
+any other.
+
+The alternatives were to leave sleep off, and to lock from the agent with
+`loginctl lock-sessions` when the Mac sleeps, which locks only lockers
+that listen for that signal and gives the guest's own suspend nothing.
+
+The guest can put the Mac to sleep with this, at most twice a minute; a
+setting turns it off. Revisit if the VMM learns to bring virtio devices
+back from a real suspend.

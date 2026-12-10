@@ -133,6 +133,8 @@ impl Control {
                     Frame::Clip(c) => agent.clip(c),
                     Frame::Prefs(p) => agent.prefs(p),
                     Frame::Account(a) => agent.account(a),
+                    Frame::Sleep => agent.sleep(),
+                    Frame::Suspended => log::warn!("control: the app sent a frame that is ours to send"),
                     Frame::Stop => return Ok(()),
                 }
             }

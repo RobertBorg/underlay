@@ -13,6 +13,7 @@ built; the host never runs a command the guest supplied.
 | Request | From | Authenticated | Rate limit | State |
 |---|---|---|---|---|
 | Hello (the agent's protocol version) | agent vsock | no: it only lowers the version the host speaks | one per connection | built |
+| Suspended (the guest's suspend reached its sleep) | agent vsock | no: root in the guest, or whoever logind lets suspend | the Mac is put to sleep at most once in 30 s; off with `guestSleepsMac` | built |
 | Clip (the guest's copy) | agent vsock | no: any guest process that can set the selection | none; one copy kept, up to 32 MiB, replaced by the next | built |
 
 The guest's copy reaches the Mac's pasteboard only when the user leaves
@@ -22,7 +23,7 @@ copy reaches the guest only when the user comes to it.
 
 Everything else on the agent's port goes from host to guest (power-off,
 clock, notch, battery, the Mac's time zone and scrolling, the first
-account); the host ignores any other message from the guest.
+account, the Mac's sleep); the host ignores any other message from the guest.
 
 ## What the host gives the guest
 

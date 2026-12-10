@@ -18,12 +18,14 @@ pub fn main() {
     sessions.start();
     let follow = crate::prefs::Follow::default();
     follow.start();
+    let suspend = crate::suspend::Suspend::default();
+    suspend.start();
     let mut wait = Duration::from_secs(1);
     loop {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn, &bus, &mut supplies, &sessions, &follow) {
+                match serve(conn, &bus, &mut supplies, &sessions, &follow, &suspend) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -71,6 +73,7 @@ fn serve(
     supplies: &mut crate::power::Supplies,
     sessions: &crate::sessions::Sessions,
     follow: &crate::prefs::Follow,
+    suspend: &crate::suspend::Suspend,
 ) -> Result<()> {
     let mut out = Vec::new();
     Msg::Hello {
@@ -90,8 +93,11 @@ fn serve(
     crate::account::connected();
     // A host before protocol 4 takes no clipboard.
     sessions.set_host(conn.try_clone().ok().filter(|_| version >= 4));
-    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow);
+    // A host before protocol 7 does not sleep on the guest's word.
+    suspend.set_host(conn.try_clone().ok().filter(|_| version >= 7));
+    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, suspend);
     sessions.set_host(None);
+    suspend.set_host(None);
     served
 }
 
@@ -102,11 +108,17 @@ fn serve_messages(
     supplies: &mut crate::power::Supplies,
     sessions: &crate::sessions::Sessions,
     follow: &crate::prefs::Follow,
+    suspend: &crate::suspend::Suspend,
 ) -> Result<()> {
     while let Some(m) = read_msg(conn, buf)? {
         match m {
             Msg::PowerOff => power_off(),
-            Msg::SetTime { unix_ns } => set_time(unix_ns),
+            Msg::SetTime { unix_ns } => {
+                set_time(unix_ns);
+                suspend.woke();
+            }
+            Msg::Sleep => suspend.mac_sleeping(),
+            Msg::Suspended => bail!("the host sent a message that is the guest's to send"),
             Msg::Notch(n) => {
                 let _ = bus.send(n);
             }

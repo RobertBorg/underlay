@@ -66,6 +66,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// The Mac's battery, for the guest's.
     lazy var power = PowerSource { [weak self] s in self?.control?.send(Proto.power(s)) }
     lazy var prefs = MacPrefs { [weak self] p in self?.control?.send(p) }
+    let sleep = SleepWatch()
     var control: Control!
     let clipboard = Clipboard()
     /// The trackpad's surface, which the guest's touchpad is made to match.
@@ -162,6 +163,9 @@ final class App: NSObject, NSApplicationDelegate {
                                                           object: nil, queue: .main) { [weak self] _ in
             self?.control.send(Proto.wake())
         }
+        sleep.onWillSleep = { [weak self] in self?.control.send(Proto.sleep()) }
+        sleep.onNoSleep = { [weak self] in self?.control.send(Proto.wake()) }
+        sleep.start()
         power.start()
         prefs.start()
         if KeyTap.allowed() {
@@ -218,8 +222,9 @@ final class App: NSObject, NSApplicationDelegate {
             if let a = self?.firstAccount { self?.control.send(Proto.account(a)) }
             self?.clipboard.newBoot()
             if NSApp.isActive { self?.sendClipboard() }
-        }, onFrame: { [clipboard] kind, payload in
+        }, onFrame: { [clipboard, sleep] kind, payload in
             if kind == Proto.Kind.clip.rawValue { clipboard.feed(payload) }
+            if kind == Proto.Kind.suspended.rawValue { DispatchQueue.main.async { sleep.guestSuspended() } }
         }) {}
 
         let screens = Screens.current()

@@ -181,9 +181,15 @@ draw and the time left as on a Linux laptop. A Mac without a battery
 shows mains and no battery.
 
 The guest has no sleep of its own: when the Mac sleeps the guest simply
-stops, and the app sets its clock on wake. Suspending from inside the
-guest would reset its virtio devices, which libkrun cannot bring back,
-so `underlay-guest` turns sleep off and suspend requests fail instead.
+stops, and the app sets its clock on wake. Suspending for real from
+inside the guest would reset its virtio devices, which libkrun cannot
+bring back. Suspend still works as a desktop expects, with its last step
+replaced (decision 15): `systemctl suspend`, or an idle daemon's, runs
+logind's whole suspend, lockers included, and puts the Mac to sleep; the
+Mac going to sleep by itself has the guest suspend first, for up to eight
+seconds. `defaults write <bundle id> guestSleepsMac -bool NO` keeps a
+suspend in the guest from sleeping the Mac, and `UNDERLAY_SLEEP_DRYRUN=1`
+logs what would sleep and wakes the guest two seconds later.
 
 Sound: the guest has a virtio-snd card (one playback and one capture
 stream) that plays through the Mac's default output, so the Mac's volume

@@ -23,7 +23,7 @@ pub mod display;
 pub use clip::Clip;
 
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -80,6 +80,14 @@ pub enum Kind {
     /// App to VMM: the account to make on a new guest's first boot, an
     /// [`Account`]. The guest makes it only if it has no account yet.
     Account = 11,
+    /// App to VMM: the Mac is about to sleep. The guest suspends as far as
+    /// its desktop is concerned (lockers lock), and [`Kind::Suspended`]
+    /// answers.
+    Sleep = 12,
+    /// VMM to app: the guest is suspended and waits for [`Kind::Wake`].
+    /// After a [`Kind::Sleep`] the Mac may go on to sleep; without one the
+    /// guest suspended by itself, and the app puts the Mac to sleep.
+    Suspended = 13,
 }
 
 impl Kind {
@@ -96,6 +104,8 @@ impl Kind {
             9 => Kind::Clip,
             10 => Kind::Prefs,
             11 => Kind::Account,
+            12 => Kind::Sleep,
+            13 => Kind::Suspended,
             _ => return None,
         })
     }
@@ -448,6 +458,8 @@ pub enum Frame {
     Clip(Clip),
     Prefs(Prefs),
     Account(Account),
+    Sleep,
+    Suspended,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -499,6 +511,8 @@ impl Frame {
             Frame::Clip(_) => Kind::Clip,
             Frame::Prefs(_) => Kind::Prefs,
             Frame::Account(_) => Kind::Account,
+            Frame::Sleep => Kind::Sleep,
+            Frame::Suspended => Kind::Suspended,
         }
     }
 
@@ -533,7 +547,7 @@ impl Frame {
                 out.extend_from_slice(&seq.to_le_bytes());
                 out.extend_from_slice(&host_time_ns.to_le_bytes());
             }
-            Frame::Stop | Frame::Wake => {}
+            Frame::Stop | Frame::Wake | Frame::Sleep | Frame::Suspended => {}
             Frame::Notch(n) => out.extend_from_slice(&n.to_bytes()),
             Frame::Power(p) => out.extend_from_slice(&p.to_bytes()),
             Frame::Clip(c) => out.extend_from_slice(&c.to_bytes()),
@@ -648,6 +662,9 @@ impl Frame {
             Kind::Clip => Frame::Clip(Clip::from_bytes(p).ok_or(bad)?),
             Kind::Prefs => Frame::Prefs(Prefs::from_bytes(p).ok_or(bad)?),
             Kind::Account => Frame::Account(Account::from_bytes(p).ok_or(bad)?),
+            Kind::Sleep if p.is_empty() => Frame::Sleep,
+            Kind::Suspended if p.is_empty() => Frame::Suspended,
+            Kind::Sleep | Kind::Suspended => return Err(bad),
         };
         Ok((frame, HEADER_LEN + len))
     }
@@ -711,6 +728,8 @@ mod tests {
     #[test]
     fn power_round_trips() {
         roundtrip(Frame::Clip(Clip::chunks(7, "image/png", &[1, 2, 3])[0].clone()));
+        roundtrip(Frame::Sleep);
+        roundtrip(Frame::Suspended);
         roundtrip(Frame::Power(Power {
             ac_online: false,
             present: true,

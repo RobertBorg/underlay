@@ -20,8 +20,9 @@ pub const PORT: u32 = 1100;
 /// version, so an older agent in an existing guest keeps working with a
 /// newer host (and the other way round). Version 2 added [`Msg::Notch`],
 /// version 3 [`Msg::Power`], version 4 [`Msg::Clip`], version 5
-/// [`Msg::Prefs`], version 6 [`Msg::Account`].
-pub const VERSION: u32 = 6;
+/// [`Msg::Prefs`], version 6 [`Msg::Account`], version 7 [`Msg::Sleep`]
+/// and [`Msg::Suspended`].
+pub const VERSION: u32 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -47,6 +48,12 @@ pub enum Msg {
     /// Host to guest: the first account to make, if the guest has none
     /// (see [`Account`]); sent on connecting while the app has one.
     Account(Account),
+    /// Host to guest: the Mac is about to sleep; suspend, as the desktop
+    /// sees it, and answer [`Msg::Suspended`].
+    Sleep,
+    /// Guest to host: the guest is suspended, after [`Msg::Sleep`] or by
+    /// itself, until the next [`Msg::SetTime`].
+    Suspended,
 }
 
 const HELLO: u16 = 1;
@@ -57,6 +64,8 @@ const POWER: u16 = 5;
 const CLIP: u16 = 6;
 const PREFS: u16 = 7;
 const ACCOUNT: u16 = 8;
+const SLEEP: u16 = 9;
+const SUSPENDED: u16 = 10;
 
 impl Msg {
     /// The message's name, for logs that should not hold a copy's bytes.
@@ -70,6 +79,8 @@ impl Msg {
             Msg::Clip(_) => "clip",
             Msg::Prefs(_) => "prefs",
             Msg::Account(_) => "account",
+            Msg::Sleep => "sleep",
+            Msg::Suspended => "suspended",
         }
     }
 
@@ -83,6 +94,8 @@ impl Msg {
         let (kind, payload): (u16, &[u8]) = match self {
             Msg::Hello { version } => (HELLO, &version.to_le_bytes()),
             Msg::PowerOff => (POWER_OFF, &[]),
+            Msg::Sleep => (SLEEP, &[]),
+            Msg::Suspended => (SUSPENDED, &[]),
             Msg::SetTime { unix_ns } => (SET_TIME, &unix_ns.to_le_bytes()),
             Msg::Notch(n) => {
                 notch = n.to_bytes();
@@ -139,7 +152,11 @@ impl Msg {
             (CLIP, _) => Msg::Clip(Clip::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (PREFS, _) => Msg::Prefs(Prefs::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (ACCOUNT, _) => Msg::Account(Account::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
-            (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER, _) => return Err(Error::BadAgentPayload(kind)),
+            (SLEEP, 0) => Msg::Sleep,
+            (SUSPENDED, 0) => Msg::Suspended,
+            (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER | SLEEP | SUSPENDED, _) => {
+                return Err(Error::BadAgentPayload(kind));
+            }
             _ => return Err(Error::UnknownKind(kind)),
         };
         Ok((msg, HEADER_LEN + len))
@@ -156,6 +173,8 @@ mod tests {
             Msg::Hello { version: VERSION },
             Msg::Clip(Clip::chunks(4, "text/plain;charset=utf-8", "héllo".as_bytes())[0].clone()),
             Msg::PowerOff,
+            Msg::Sleep,
+            Msg::Suspended,
             Msg::Account(Account {
                 name: "ada".into(),
                 password: "pw".into(),

@@ -24,15 +24,18 @@ mod power;
 mod prefs;
 #[cfg(target_os = "linux")]
 mod sessions;
+#[cfg(target_os = "linux")]
+mod suspend;
 
 fn main() {
     // `underlay-agent clipboard` is one session's clipboard, started by the
     // agent as that session's user.
     #[cfg(target_os = "linux")]
-    if std::env::args().nth(1).as_deref() == Some("clipboard") {
-        clipboard::main();
-    } else {
-        linux::main();
+    match std::env::args().nth(1).as_deref() {
+        Some("clipboard") => clipboard::main(),
+        // In place of the sleep systemd-suspend.service would do.
+        Some("suspend") => suspend::main(),
+        _ => linux::main(),
     }
     #[cfg(not(target_os = "linux"))]
     {

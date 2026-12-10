@@ -122,6 +122,10 @@ impl Agent {
         let gone = loop {
             match read_msg(&mut s, &mut buf) {
                 Ok(Some(Msg::Clip(c))) => self.to_app(Frame::Clip(c)),
+                Ok(Some(Msg::Suspended)) => {
+                    log::info!("agent: the guest is suspended");
+                    self.to_app(Frame::Suspended);
+                }
                 Ok(Some(m)) => log::warn!("agent: ignoring {m:?}"),
                 other => break other,
             }
@@ -228,6 +232,15 @@ impl Agent {
             } else {
                 *account = Some(a);
             }
+        }
+    }
+
+    /// The Mac is about to sleep: the guest suspends first, so its desktop
+    /// locks as on a laptop whose lid closed. A guest that cannot be told
+    /// counts as suspended at once.
+    pub fn sleep(&self) {
+        if *self.version.lock().unwrap() < 7 || !self.send(Msg::Sleep) {
+            self.to_app(Frame::Suspended);
         }
     }
 

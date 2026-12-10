@@ -2,7 +2,7 @@
 import Foundation
 
 enum Proto {
-    static let version: UInt32 = 6
+    static let version: UInt32 = 7
     /// underlayd's exit status when the guest reset itself (underlay-proto).
     static let resetExitCode: Int32 = 100
     static let diskInUseExitCode: Int32 = 101
@@ -10,7 +10,7 @@ enum Proto {
     static let absMax: Int32 = 32767
 
     enum Kind: UInt16 {
-        case hello = 1, input = 2, shown = 3, stop = 4, displays = 5, wake = 6, notch = 7, power = 8, clip = 9, prefs = 10, account = 11
+        case hello = 1, input = 2, shown = 3, stop = 4, displays = 5, wake = 6, notch = 7, power = 8, clip = 9, prefs = 10, account = 11, sleep = 12, suspended = 13
     }
 
     // Display channel message ids and the surfaces per scanout.
@@ -112,6 +112,7 @@ enum Proto {
 
     static func stop() -> Data { frame(.stop, Data()) }
     static func wake() -> Data { frame(.wake, Data()) }
+    static func sleep() -> Data { frame(.sleep, Data()) }
 
     static func power(_ s: PowerState) -> Data {
         var p = Data()
