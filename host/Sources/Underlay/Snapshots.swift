@@ -29,7 +29,7 @@ enum Snapshots {
                 return onboarding.windowNumber
             }))
         }
-        for tab in 0...4 {
+        for tab in 0...5 {
             steps.append(("settings-\(tab)", {
                 settings.model.tab = tab
                 settings.window.orderBack(nil)

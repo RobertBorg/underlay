@@ -235,14 +235,14 @@ private struct MachineTab: View {
         Form {
             Section(model.machines.first { $0.id == model.current }?.name ?? "Linux") {
                 LabeledContent {
-                    Slider(value: $model.cpus, in: 1...Double(model.maxCPUs), step: 1).frame(width: 220)
+                    Slider(value: $model.cpus, in: 1...Double(model.maxCPUs), step: 1).frame(width: 190)
                     Text("\(Int(model.cpus))").monospacedDigit().frame(width: 44, alignment: .trailing)
                 } label: {
                     Text("Processors")
                     Text("Of \(model.maxCPUs) on this Mac")
                 }
                 LabeledContent {
-                    Slider(value: $model.memoryGB, in: 2...Double(max(4, model.maxMemoryGB - 2)), step: 1).frame(width: 220)
+                    Slider(value: $model.memoryGB, in: 2...Double(max(4, model.maxMemoryGB - 2)), step: 1).frame(width: 190)
                     Text("\(Int(model.memoryGB)) GB").monospacedDigit().frame(width: 44, alignment: .trailing)
                 } label: {
                     Text("Memory")
@@ -454,36 +454,87 @@ private struct AdvancedTab: View {
     }
 }
 
+/// The pages, in the order the sidebar lists them. The numbers are the ones
+/// `SettingsModel.tab` has always carried.
+private let pages: [(tab: Int, name: String, symbol: String)] = [
+    (0, "Machine", "cpu"),
+    (1, "Sharing", "folder"),
+    (2, "Follows the Mac", "arrow.triangle.2.circlepath"),
+    (3, "Keys", "keyboard"),
+    (5, "Machines", "externaldrive"),
+    (4, "Advanced", "gearshape.2"),
+]
+
+private enum Layout {
+    static let sidebar: CGFloat = 190
+    static let page: CGFloat = 580
+    static let height: CGFloat = 540
+    static var size: NSSize { NSSize(width: sidebar + 1 + page, height: height) }
+}
+
+private struct SidebarRow: View {
+    let name: String
+    let symbol: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(selected ? AnyShapeStyle(Color.white.opacity(0.22)) : AnyShapeStyle(Brand.lit),
+                                in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                Text(name).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8).frame(height: 32)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(selected ? Brand.blue : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 private struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        // A row of segments rather than TabView's own tabs, which a plain
-        // window's toolbar folds away when it runs short of room.
-        VStack(spacing: 0) {
-            Picker("", selection: $model.tab) {
-                Text("Machine").tag(0)
-                Text("Sharing").tag(1)
-                Text("Follows the Mac").tag(2)
-                Text("Keys").tag(3)
-                Text("Machines").tag(5)
-                Text("Advanced").tag(4)
+        // A sidebar of our own, each side at a fixed width. TabView's tabs
+        // fold away in a plain window's toolbar, and a row of segments takes
+        // whatever width its labels come to, which is not the window's.
+        HStack(spacing: 0) {
+            VStack(spacing: 2) {
+                ForEach(pages, id: \.tab) { page in
+                    SidebarRow(name: page.name, symbol: page.symbol, selected: model.tab == page.tab) {
+                        model.tab = page.tab
+                    }
+                }
+                Spacer(minLength: 0)
             }
-            .pickerStyle(.segmented).labelsHidden()
-            // A width of its own: left to the page under it, the row grew
-            // and shrank with every tab and every refresh.
-            .frame(width: 580).padding(.top, 14)
-            switch model.tab {
-            case 0: MachineTab(model: model)
-            case 1: SharingTab(model: model)
-            case 2: FollowsTab(model: model)
-            case 3: KeysTab(model: model)
-            case 5: MachinesTab(model: model)
-            default: AdvancedTab(model: model)
+            .padding(10)
+            .frame(width: Layout.sidebar, height: Layout.height)
+            .background(.regularMaterial)
+            Divider()
+            Group {
+                switch model.tab {
+                case 0: MachineTab(model: model)
+                case 1: SharingTab(model: model)
+                case 2: FollowsTab(model: model)
+                case 3: KeysTab(model: model)
+                case 5: MachinesTab(model: model)
+                default: AdvancedTab(model: model)
+                }
             }
+            .frame(width: Layout.page, height: Layout.height, alignment: .top)
         }
-        .frame(width: 620, height: 560, alignment: .top)
+        .frame(width: Layout.size.width, height: Layout.height)
         .tint(Brand.accent)
         .onReceive(tick) { _ in model.refresh() }
     }
@@ -495,12 +546,19 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     var onClose: () -> Void = {}
 
     override init() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: Layout.size),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         window.title = "Underlay Settings"
         window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+        // The window keeps the size given here: left to size it, the hosting
+        // controller follows whatever the page under it measures at.
+        let host = NSHostingController(rootView: SettingsView(model: model))
+        host.sizingOptions = []
+        window.contentViewController = host
+        window.setContentSize(Layout.size)
+        window.contentMinSize = Layout.size
+        window.contentMaxSize = Layout.size
         window.delegate = self
         window.center()
     }
