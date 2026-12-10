@@ -143,7 +143,9 @@ fi
 if [ -n "$shaders" ]; then
     mkdir -p "$c/Resources/shaders"
     cp "$shaders"/*.metal "$c/Resources/shaders/"
-    echo "$(ls "$c/Resources/shaders" | wc -l | tr -d ' ') shaders to compile at start"
+    # The pipelines made of them, where the log has any.
+    find "$shaders" -maxdepth 1 -name '*.pipeline' -exec cp {} "$c/Resources/shaders/" \;
+    echo "$(ls "$c/Resources/shaders" | grep -c 'metal$') shaders to compile at start"
 fi
 
 # Signed ad hoc unless SIGN_IDENTITY names a certificate (its SHA-1, or its
