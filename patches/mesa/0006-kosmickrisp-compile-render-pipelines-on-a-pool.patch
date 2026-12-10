@@ -1,0 +1,344 @@
+Base: mesa-26.3.1 (fec8830) + 0005
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index ee9778f..12558e0 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1002,7 +1002,9 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+ 
+    if (IS_SHADER_DIRTY(VERTEX)) {
+       struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+-      mtl_render_set_pipeline_state(enc, vs->pipeline.gfx.render);
++      mtl_render_pipeline_state *render = kk_shader_render_pipeline(vs);
++      if (render)
++         mtl_render_set_pipeline_state(enc, render);
+       if (gfx->depth_stencil_state)
+          mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
+    }
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index f5dd748..0af6972 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -31,6 +31,11 @@
+ #include "vk_graphics_state.h"
+ #include "vk_nir_convert_ycbcr.h"
+ #include "vk_pipeline.h"
++#include "util/os_time.h"
++#include "util/u_queue.h"
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
+ 
+ static const nir_shader_compiler_options *
+ kk_get_nir_options(struct vk_physical_device *vk_pdev, mesa_shader_stage stage,
+@@ -824,6 +829,8 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+ 
+ static const struct vk_shader_ops kk_shader_ops;
+ 
++static void kk_compile_pool_drop(struct util_queue_fence *fence);
++
+ static void
+ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+                   const VkAllocationCallbacks *pAllocator)
+@@ -844,7 +851,13 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+       pipe->gfx.pre_render_count = 0u;
+ 
+       /* Graphics pipeline. */
+-      mtl_release(pipe->gfx.render);
++      if (shader->render_queued) {
++         kk_compile_pool_drop(&shader->render_fence);
++         util_queue_fence_destroy(&shader->render_fence);
++         shader->render_queued = false;
++      }
++      if (pipe->gfx.render)
++         mtl_release(pipe->gfx.render);
+       if (pipe->gfx.ds_handle)
+          mtl_release(pipe->gfx.ds_handle);
+       pipe->gfx.render = NULL;
+@@ -1431,52 +1444,36 @@ gather_graphics_pipeline_create_info(
+       vk_primitive_topology_to_mtl_primitive_topology_class(topology);
+ }
+ 
+-static VkResult
+-kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
++/* The Metal half of a graphics pipeline: both libraries and the render
++ * pipeline state, from what kk_compile_graphics_pipeline left in the shader.
++ * Any thread, with a compiler no other thread uses meanwhile. */
++static mtl_render_pipeline_state *
++kk_compile_render_pipeline(mtl_compiler *compiler,
++                           struct kk_physical_device *pdev,
++                           struct kk_shader *vs)
+ {
+-   struct kk_physical_device *pdev = kk_device_physical(device);
+-
+-   VkResult result = VK_SUCCESS;
+-   struct kk_pipeline_handles *pipe = &vs->pipeline;
+-   mesa_shader_stage vs_stage = MESA_SHADER_VERTEX;
+-
+-   /* When tessellation or geometry shaders are present, the pair that will be
+-    * used for the Metal render pipeline will be the fragment shader and the
+-    * previous stage. This means that any shader before that needs to be a
+-    * compute pipeline to be launched before the render pipeline. */
+-   uint32_t stages_bits = vs->info.vs.additional_stages_bits;
+-   pipe->gfx.pre_render_count = util_bitcount(stages_bits) - 1u;
+-   for (uint32_t i = 0u; i < pipe->gfx.pre_render_count; ++i) {
+-      uint32_t local_thread_size =
+-         (i == 0u) ? 64u : vs->info.vs.tess_local_thread_size;
+-      result = kk_compile_compute_pipeline(device, &vs->msl_data[vs_stage],
+-                                           local_thread_size,
+-                                           &pipe->gfx.pre_render[i]);
+-
+-      if (result != VK_SUCCESS)
+-         return VK_ERROR_INVALID_SHADER_NV;
+-      vs_stage = u_bit_scan(&stages_bits);
+-   }
++   mtl_render_pipeline_state *render = NULL;
+ 
+-   const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
+-   mtl_library *vertex_library = mtl_new_library(
+-      device->mtl_compiler_handle, vs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++   const struct msl_compile_data *vs_data = &vs->msl_data[vs->render_vs_stage];
++   mtl_library *vertex_library =
++      mtl_new_library(compiler, vs_data->code, pdev->info.msl_version,
++                      MTL_MATH_MODE_FAST,
++                      MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    if (vertex_library == NULL)
+-      return VK_ERROR_INVALID_SHADER_NV;
++      return NULL;
+ 
+    mtl_function_descriptor *vertex_function =
+       mtl_new_library_function_descriptor(vertex_library,
+                                           vs_data->entrypoint_name);
+ 
+    const struct msl_compile_data *fs_data = &vs->msl_data[MESA_SHADER_FRAGMENT];
+-   mtl_library *fragment_library = mtl_new_library(
+-      device->mtl_compiler_handle, fs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+-   if (fragment_library == NULL) {
+-      result = VK_ERROR_INVALID_SHADER_NV;
++   mtl_library *fragment_library =
++      mtl_new_library(compiler, fs_data->code, pdev->info.msl_version,
++                      MTL_MATH_MODE_FAST,
++                      MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++   if (fragment_library == NULL)
+       goto destroy_vertex;
+-   }
++
+    mtl_function_descriptor *fragment_function =
+       mtl_new_library_function_descriptor(fragment_library,
+                                           fs_data->entrypoint_name);
+@@ -1502,10 +1499,6 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+             pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
+    }
+ 
+-   if (vs->info.vs.has_ds) {
+-      pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
+-   }
+-
+    if (vs->info.vs.view_mask) {
+       uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
+       mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
+@@ -1517,10 +1510,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+          pipeline_descriptor, vs->info.vs.sample_count);
+    }
+ 
+-   pipe->gfx.render =
+-      mtl_new_render_pipeline(device->mtl_compiler_handle, pipeline_descriptor);
+-   if (pipe->gfx.render == NULL)
+-      result = VK_ERROR_INVALID_SHADER_NV;
++   render = mtl_new_render_pipeline(compiler, pipeline_descriptor);
+ 
+    mtl_release(pipeline_descriptor);
+    mtl_release(fragment_function);
+@@ -1529,7 +1519,158 @@ destroy_vertex:
+    mtl_release(vertex_function);
+    mtl_release(vertex_library);
+ 
+-   return result;
++   return render;
++}
++
++/* The pool that compiles render pipelines: one for the process, as the
++ * compilers are, with a compiler to each thread, since a compiler takes one
++ * compile at a time. MESA_KK_COMPILE_THREADS sets the threads; 0 compiles
++ * where the pipeline is created, as before. MESA_KK_COMPILE_LOG=1 reports
++ * each compile and each wait for one on stderr. */
++#define KK_COMPILE_MAX_THREADS 8
++
++static struct {
++   once_flag once;
++   bool ok;
++   bool log;
++   struct util_queue queue;
++   mtl_compiler *compilers[KK_COMPILE_MAX_THREADS];
++} kk_compile_pool = {.once = ONCE_FLAG_INIT};
++
++static mtl_device *kk_compile_pool_device;
++
++static void
++kk_compile_pool_init(void)
++{
++   unsigned threads = 4;
++   const char *env = getenv("MESA_KK_COMPILE_THREADS");
++   if (env)
++      threads = MIN2((unsigned)atoi(env), KK_COMPILE_MAX_THREADS);
++   env = getenv("MESA_KK_COMPILE_LOG");
++   kk_compile_pool.log = env && *env == '1';
++   if (threads == 0)
++      return;
++
++   for (unsigned i = 0; i < threads; i++) {
++      kk_compile_pool.compilers[i] = mtl_new_compiler(kk_compile_pool_device);
++      if (kk_compile_pool.compilers[i] == NULL)
++         return;
++   }
++   kk_compile_pool.ok = util_queue_init(&kk_compile_pool.queue, "kk:comp", 256,
++                                        threads,
++                                        UTIL_QUEUE_INIT_RESIZE_IF_FULL, NULL);
++}
++
++static bool
++kk_compile_pool_get(struct kk_device *device)
++{
++   kk_compile_pool_device = device->mtl_handle;
++   call_once(&kk_compile_pool.once, kk_compile_pool_init);
++   return kk_compile_pool.ok;
++}
++
++static void
++kk_compile_pool_drop(struct util_queue_fence *fence)
++{
++   util_queue_drop_job(&kk_compile_pool.queue, fence);
++}
++
++static void
++kk_compile_render_job(void *data, UNUSED void *gdata, int thread_index)
++{
++   struct kk_shader *vs = data;
++   struct kk_device *device =
++      container_of(vs->vk.base.device, struct kk_device, vk);
++
++#ifdef __APPLE__
++   /* Metal's compiler service works at the class of who asks. */
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
++
++   int64_t start = kk_compile_pool.log ? os_time_get_nano() : 0;
++   vs->pipeline.gfx.render = kk_compile_render_pipeline(
++      kk_compile_pool.compilers[thread_index], kk_device_physical(device), vs);
++   vs->render_done = true;
++   if (vs->pipeline.gfx.render == NULL)
++      mesa_loge("kk: a render pipeline failed to compile; its draws are lost");
++   if (kk_compile_pool.log) {
++      fprintf(stderr, "kk: compiled %p in %.1f ms (thread %d)\n", (void *)vs,
++              (os_time_get_nano() - start) / 1e6, thread_index);
++   }
++}
++
++mtl_render_pipeline_state *
++kk_shader_render_pipeline(struct kk_shader *vs)
++{
++   if (vs->render_queued &&
++       !util_queue_fence_is_signalled(&vs->render_fence)) {
++      int64_t start = kk_compile_pool.log ? os_time_get_nano() : 0;
++      /* Takes the job back if no thread has begun it, and else waits for
++       * the thread that has: a draw waits for its own pipeline only, not
++       * for those queued ahead of it. */
++      util_queue_drop_job(&kk_compile_pool.queue, &vs->render_fence);
++      if (!vs->render_done) {
++         struct kk_device *device =
++            container_of(vs->vk.base.device, struct kk_device, vk);
++         vs->pipeline.gfx.render = kk_compile_render_pipeline(
++            device->mtl_compiler_handle, kk_device_physical(device), vs);
++         vs->render_done = true;
++      }
++      if (kk_compile_pool.log) {
++         fprintf(stderr, "kk: waited %.1f ms for %p\n",
++                 (os_time_get_nano() - start) / 1e6, (void *)vs);
++      }
++   }
++   return vs->pipeline.gfx.render;
++}
++
++static VkResult
++kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
++{
++   struct kk_physical_device *pdev = kk_device_physical(device);
++
++   VkResult result = VK_SUCCESS;
++   struct kk_pipeline_handles *pipe = &vs->pipeline;
++   mesa_shader_stage vs_stage = MESA_SHADER_VERTEX;
++
++   /* When tessellation or geometry shaders are present, the pair that will be
++    * used for the Metal render pipeline will be the fragment shader and the
++    * previous stage. This means that any shader before that needs to be a
++    * compute pipeline to be launched before the render pipeline. */
++   uint32_t stages_bits = vs->info.vs.additional_stages_bits;
++   pipe->gfx.pre_render_count = util_bitcount(stages_bits) - 1u;
++   for (uint32_t i = 0u; i < pipe->gfx.pre_render_count; ++i) {
++      uint32_t local_thread_size =
++         (i == 0u) ? 64u : vs->info.vs.tess_local_thread_size;
++      result = kk_compile_compute_pipeline(device, &vs->msl_data[vs_stage],
++                                           local_thread_size,
++                                           &pipe->gfx.pre_render[i]);
++
++      if (result != VK_SUCCESS)
++         return VK_ERROR_INVALID_SHADER_NV;
++      vs_stage = u_bit_scan(&stages_bits);
++   }
++
++   /* Read when the shader is bound, so made here; it is cheap. */
++   if (vs->info.vs.has_ds)
++      pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
++
++   vs->render_vs_stage = vs_stage;
++   if (kk_compile_pool_get(device)) {
++      /* Metal takes tens of milliseconds over a source it has not met. An
++       * application creates the pipelines of a frame ahead of the draws
++       * that use them, so they are compiled side by side from here on and
++       * waited for where a draw first needs one. */
++      util_queue_fence_init(&vs->render_fence);
++      vs->render_queued = true;
++      util_queue_add_job(&kk_compile_pool.queue, vs, &vs->render_fence,
++                         kk_compile_render_job, NULL, 0);
++      return VK_SUCCESS;
++   }
++
++   pipe->gfx.render = kk_compile_render_pipeline(
++      device->mtl_compiler_handle, kk_device_physical(device), vs);
++   return pipe->gfx.render ? VK_SUCCESS : VK_ERROR_INVALID_SHADER_NV;
+ }
+ 
+ static VkResult
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index dc5e060..660db48 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -8,6 +8,7 @@
+ #ifndef KK_SHADER_H
+ #define KK_SHADER_H 1
+ 
++#include "util/u_queue.h"
+ #include "kk_device_memory.h"
+ #include "kk_private.h"
+ 
+@@ -132,8 +133,17 @@ struct kk_shader {
+    struct kk_pipeline_handles pipeline;
+    struct kk_shader_info info;
+    struct msl_compile_data msl_data[MESA_SHADER_STAGES];
++
++   /* The render pipeline is compiled by a pool (kk_shader.c); pipeline.gfx.render
++    * is read through kk_shader_render_pipeline(), which waits for it. */
++   struct util_queue_fence render_fence;
++   bool render_queued;
++   bool render_done;
++   mesa_shader_stage render_vs_stage;
+ };
+ 
++mtl_render_pipeline_state *kk_shader_render_pipeline(struct kk_shader *vs);
++
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
+                                VK_OBJECT_TYPE_SHADER_EXT);
+ 
