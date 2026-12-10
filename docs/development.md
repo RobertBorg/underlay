@@ -121,10 +121,11 @@ On first boot the guest asks for a user name, a password and a time zone
 on the console; that user can use sudo, and root stays locked. Nothing
 else is installed: no desktop, no display manager.
 
-Every key goes to the guest, Cmd-Q included. The app keeps three chords:
+Every key goes to the guest, Cmd-Q included. The app keeps four chords:
 Ctrl-Opt-Cmd-Q shuts the guest down and quits, Ctrl-Opt-Cmd-H hides the
-app to get back to macOS, and Ctrl-Opt-Cmd-F shows or hides the frame
-rate and stutter figures (`Stutter.swift`) at the top right. Whether or
+app to get back to macOS, Ctrl-Opt-Cmd-T starts a frame trace and ends it
+(a sound marks each; see the harness), and Ctrl-Opt-Cmd-F shows or hides
+the frame rate and stutter figures (`Stutter.swift`) at the top right. Whether or
 not they show, every hitch, a gap in frames that came at the full rate
 on both sides, goes to the app's log as `hitch on screen N`, marked when
 a shader compile came with it, and followed by the way of the last five
@@ -151,6 +152,12 @@ trackpad gestures (between Spaces, Mission Control) still work.
 `UNDERLAY_INPUT_LOG=1` logs where pointer events go. In a window
 (`--windowed`, for development) the pointer stays the Mac's, as an
 absolute pointer per display.
+
+If `underlayd` ends without the guest having powered off (a crash, a
+VM that would not start), the app says so in a window with the end of
+`underlayd`'s log, kept in `~/Library/Logs/Underlay/underlayd.log` by the
+bundled app, and offers to start the guest again. `--background` starts a
+development run behind the other apps.
 
 Quitting asks the guest's agent to power off, or, in a guest without the
 agent, presses its power button, and waits up to 15 seconds for it before

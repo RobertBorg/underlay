@@ -14,6 +14,9 @@ struct Options {
     var windowed = false
     /// Show the first run's window, as a new install does.
     var onboarding = false
+    /// Start behind the other apps, for a development run that should not
+    /// take the screen.
+    var background = false
     /// Run from the bundle: disk, network and settings are the app's own.
     var bundled = false
 
@@ -30,6 +33,7 @@ struct Options {
             case "--underlayd": o.underlayd = it.next() ?? ""
             case "--windowed": o.windowed = true
             case "--onboarding": o.onboarding = true
+            case "--background": o.background = true
             case "--pack-image":
                 guard let src = it.next(), let dst = it.next() else { break }
                 do {
@@ -138,8 +142,9 @@ final class App: NSObject, NSApplicationDelegate {
             // Nothing of macOS shows while the guest is in front.
             NSApp.presentationOptions = [.hideDock, .hideMenuBar]
         }
-        NSApp.activate()
+        if !options.background { NSApp.activate() }
         syncScreens(initial: true)
+        if options.background { NSApp.hide(nil) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.syncScreens() }
 
@@ -198,12 +203,16 @@ final class App: NSObject, NSApplicationDelegate {
         self.usr1 = usr1
         signal(SIGUSR2, SIG_IGN)
         let usr2 = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
-        usr2.setEventHandler { [weak self] in
-            guard let self else { return }
-            display.trace.toggle(views: windows.mapValues { $0.view })
-        }
+        usr2.setEventHandler { [weak self] in self?.toggleTrace() }
         usr2.resume()
         self.usr2 = usr2
+    }
+
+    /// Starts a frame trace, or ends it and writes it (FrameTrace.swift).
+    /// A sound marks each, as nothing on screen may change.
+    func toggleTrace() {
+        display.trace.toggle(views: windows.mapValues { $0.view })
+        NSSound(named: display.trace.isOn ? "Tink" : "Pop")?.play()
     }
 
     /// Starts the guest: a control socket of its own for each boot, the
@@ -273,10 +282,20 @@ final class App: NSObject, NSApplicationDelegate {
                     self.reboot()
                 } else if proc.terminationReason == .exit, proc.terminationStatus == Proto.diskInUseExitCode {
                     self.diskInUse()
+                } else if !self.stopping, proc.terminationReason != .exit || proc.terminationStatus != 0 {
+                    self.vmFailed(proc)
                 } else {
                     self.vmGone()
                 }
             }
+        }
+        if options.bundled {
+            // What underlayd says goes beside the guest's console, for the
+            // window shown when it stops by itself.
+            let log = Bundled.underlaydLog
+            try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: log.path, contents: nil)
+            p.standardError = try? FileHandle(forWritingTo: log)
         }
         do { try p.run() } catch { fail("starting \(options.underlayd): \(error.localizedDescription)") }
         vm = p
@@ -441,7 +460,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The app's own shortcuts, Ctrl-Opt-Cmd with: Q shuts the guest down
     /// and quits, H hides Underlay to get back to macOS, F shows or hides
-    /// the stutter figures.
+    /// the stutter figures, T starts and ends a frame trace.
     func chord(_ e: NSEvent) -> Bool {
         guard e.modifierFlags.isSuperset(of: [.control, .option, .command]) else { return false }
         switch e.keyCode {
@@ -453,6 +472,8 @@ final class App: NSObject, NSApplicationDelegate {
             let on = !UserDefaults.standard.bool(forKey: "hud")
             UserDefaults.standard.set(on, forKey: "hud")
             for slot in windows.keys { showHUD(slot) }
+        case 0x11:
+            toggleTrace()
         default:
             return false
         }
@@ -532,6 +553,38 @@ final class App: NSObject, NSApplicationDelegate {
             NSLog("Underlay: system shortcuts go to the guest")
         } else {
             NSLog("Underlay: could not tap keys; system shortcuts stay with macOS")
+        }
+    }
+
+    /// underlayd ended without the guest powering off: say so, with the
+    /// end of its log, and offer to start the guest again.
+    func vmFailed(_ proc: Process) {
+        let how = proc.terminationReason == .exit ? "exit code \(proc.terminationStatus)" : "signal \(proc.terminationStatus)"
+        NSLog("Underlay: the guest stopped by itself (%@)", how)
+        releasePointer()
+        NSApp.presentationOptions = []
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Linux stopped unexpectedly"
+        var text = "The virtual machine ended with \(how). Its disk is as it was at that moment, like a computer that lost power."
+        if options.bundled, let log = try? String(contentsOf: Bundled.underlaydLog, encoding: .utf8) {
+            let tail = log.split(separator: "\n").suffix(6).joined(separator: "\n")
+            if !tail.isEmpty { text += "\n\n" + tail }
+        }
+        alert.informativeText = text
+        alert.addButton(withTitle: "Start Again")
+        alert.addButton(withTitle: "Quit")
+        if options.bundled { alert.addButton(withTitle: "Show Logs") }
+        NSApp.activate()
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if !options.windowed { NSApp.presentationOptions = [.hideDock, .hideMenuBar] }
+            reboot()
+        case .alertThirdButtonReturn:
+            NSWorkspace.shared.activateFileViewerSelecting([Bundled.underlaydLog, Bundled.consoleLog])
+            vmGone()
+        default:
+            vmGone()
         }
     }
 

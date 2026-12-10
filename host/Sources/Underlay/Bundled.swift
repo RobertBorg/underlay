@@ -46,6 +46,9 @@ enum Bundled {
         return base.appendingPathComponent("Logs/Underlay/console.log")
     }
 
+    /// What underlayd logged in its last run.
+    static var underlaydLog: URL { consoleLog.deletingLastPathComponent().appendingPathComponent("underlayd.log") }
+
     static var cpus: Int {
         let n = UserDefaults.standard.integer(forKey: "cpus")
         // Leave two cores to macOS and the app.
