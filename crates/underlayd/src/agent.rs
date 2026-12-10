@@ -144,6 +144,11 @@ impl Agent {
         *self.app.lock().unwrap() = Some(s);
     }
 
+    /// The GPU driver's compile counters, for the app's frame statistics.
+    pub fn stats(&self, s: underlay_proto::Stats) {
+        self.to_app(Frame::Stats(s));
+    }
+
     fn to_app(&self, f: Frame) {
         let mut out = Vec::new();
         f.encode(&mut out);

@@ -173,6 +173,7 @@ fn main() -> Result<()> {
     // SAFETY: still single-threaded; the Vulkan loader reads this when
     // virglrenderer starts, after krun_start_enter.
     unsafe { std::env::set_var("VK_DRIVER_FILES", &icd) };
+    shaders::count();
     if let Some(log) = &args.shader_log {
         shaders::start(log, &args.shader_seeds);
     }
@@ -338,6 +339,7 @@ fn main() -> Result<()> {
     })?;
     if let Some(control) = control {
         agent.set_app(control.writer()?);
+        shaders::report(agent);
         control.serve(inputs, displays, presents, agent, shutdown);
     }
 

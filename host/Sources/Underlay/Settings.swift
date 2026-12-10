@@ -17,9 +17,9 @@ struct MachineSettings: Equatable {
 final class SettingsModel: ObservableObject {
     private let d = UserDefaults.standard
 
-    @Published var cpus: Double { didSet { d.set(Int(cpus), forKey: "cpus") } }
-    @Published var memoryGB: Double { didSet { d.set(Int(memoryGB) * 1024, forKey: "memoryMiB") } }
-    @Published var diskGB: Int { didSet { d.set(diskGB, forKey: "diskGiB") } }
+    @Published var cpus: Double { didSet { Machines.update { $0.cpus = Int(cpus) } } }
+    @Published var memoryGB: Double { didSet { Machines.update { $0.memoryMiB = Int(memoryGB) * 1024 } } }
+    @Published var diskGB: Int { didSet { Machines.update { $0.diskGiB = diskGB } } }
     @Published var shares: [SharedFolder] { didSet { Config.shares = shares } }
     @Published var clipToLinux: Bool { didSet { Config.clipboardToLinux = clipToLinux } }
     @Published var clipToMac: Bool { didSet { Config.clipboardToMac = clipToMac } }
@@ -35,6 +35,8 @@ final class SettingsModel: ObservableObject {
     /// What the running guest has; nil when none runs.
     @Published var booted: MachineSettings?
     @Published var tab = 0
+    @Published var machines = Machines.all
+    let current = Machines.current.id
 
     let minDiskGB: Int
     let maxCPUs = ProcessInfo.processInfo.activeProcessorCount
@@ -44,6 +46,8 @@ final class SettingsModel: ObservableObject {
     var onHUD: () -> Void = {}
     var onRestart: () -> Void = {}
     var onLogs: () -> Void = {}
+    /// Shut the running machine down and open the app on this one.
+    var onOpen: (Machine) -> Void = { _ in }
 
     init() {
         let flag = { (key: String, value: Bool) in UserDefaults.standard.object(forKey: key) as? Bool ?? value }
@@ -82,6 +86,65 @@ final class SettingsModel: ObservableObject {
         if used != diskUsed { diskUsed = used }
         let h = d.bool(forKey: "hud")
         if h != hud { hud = h }
+        let all = Machines.all
+        if all != machines { machines = all }
+    }
+
+    private func ask(_ title: String, _ text: String, field: String? = nil, button: String, destructive: Bool = false) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: button).hasDestructiveAction = destructive
+        alert.addButton(withTitle: "Cancel")
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        if let field {
+            input.stringValue = field
+            alert.accessoryView = input
+            alert.window.initialFirstResponder = input
+        }
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return input.stringValue
+    }
+
+    private func failed(_ what: String, _ error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = what
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+
+    func newMachine() {
+        guard let name = ask("New Linux machine", "A separate installation with its own disk, account and desktop. It is set up when it first starts.",
+                             field: Machines.name(free: "Linux", among: machines.map(\.name)), button: "Create") else { return }
+        let m = Machines.create(name: name)
+        machines = Machines.all
+        open(m)
+    }
+
+    func rename(_ m: Machine) {
+        guard let name = ask("Rename \(m.name)", "Only the name the app shows; Linux keeps its host name.", field: m.name, button: "Rename") else { return }
+        Machines.rename(m.id, to: name)
+        machines = Machines.all
+    }
+
+    func duplicate(_ m: Machine) {
+        do { _ = try Machines.duplicate(m.id) } catch { failed("\(m.name) was not copied", error) }
+        machines = Machines.all
+    }
+
+    func delete(_ m: Machine) {
+        guard ask("Delete \(m.name)?", "Its disk, \(Config.gigabytes(m.diskUsedBytes)) on the Mac, and everything in it are removed for good.",
+                  button: "Delete", destructive: true) != nil else { return }
+        do { try Machines.delete(m.id) } catch { failed("\(m.name) was not deleted", error) }
+        machines = Machines.all
+    }
+
+    func open(_ m: Machine) {
+        let running = machines.first { $0.id == current }?.name ?? "Linux"
+        let text = booted == nil ? "Underlay opens again on \(m.name)." : "\(running) shuts down first, then Underlay opens again on \(m.name)."
+        guard ask("Open \(m.name)?", text, button: "Open") != nil else { return }
+        onOpen(m)
     }
 
     func addFolder(in window: NSWindow?) {
@@ -119,12 +182,52 @@ private struct RestartNote: View {
     }
 }
 
-private struct MachineTab: View {
+private struct MachinesTab: View {
     @ObservedObject var model: SettingsModel
 
     var body: some View {
         Form {
             Section {
+                ForEach(model.machines) { m in
+                    HStack {
+                        Image(systemName: m.id == model.current ? "desktopcomputer" : "externaldrive")
+                            .frame(width: 22).foregroundStyle(m.id == model.current ? Brand.accent : .secondary)
+                        VStack(alignment: .leading) {
+                            Text(m.name)
+                            Text(m.id == model.current ? "Open now · \(Config.gigabytes(m.diskUsedBytes)) on the Mac"
+                                 : m.installed ? "\(Config.gigabytes(m.diskUsedBytes)) on the Mac" : "Not set up yet")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if m.id != model.current { Button("Open") { model.open(m) } }
+                        Menu {
+                            Button("Rename…") { model.rename(m) }
+                            Button("Duplicate") { model.duplicate(m) }.disabled(m.id == model.current)
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([m.installed ? m.disk : m.folder]) }
+                            Divider()
+                            Button("Delete…", role: .destructive) { model.delete(m) }.disabled(m.id == model.current)
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    }
+                }
+                Button("New Machine…") { model.newMachine() }
+            } header: {
+                Text("Linux machines")
+            } footer: {
+                Text("Each machine is an installation of its own. One is open at a time. A copy shares its disk's contents with the original until either changes them, so it takes no room at first; the machine that is open cannot be copied or deleted.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct MachineTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section(model.machines.first { $0.id == model.current }?.name ?? "Linux") {
                 LabeledContent {
                     Slider(value: $model.cpus, in: 1...Double(model.maxCPUs), step: 1).frame(width: 220)
                     Text("\(Int(model.cpus))").monospacedDigit().frame(width: 44, alignment: .trailing)
@@ -326,6 +429,7 @@ private struct SettingsView: View {
                 Text("Sharing").tag(1)
                 Text("Follows the Mac").tag(2)
                 Text("Keys").tag(3)
+                Text("Machines").tag(5)
                 Text("Advanced").tag(4)
             }
             .pickerStyle(.segmented).labelsHidden()
@@ -337,6 +441,7 @@ private struct SettingsView: View {
             case 1: SharingTab(model: model)
             case 2: FollowsTab(model: model)
             case 3: KeysTab(model: model)
+            case 5: MachinesTab(model: model)
             default: AdvancedTab(model: model)
             }
         }

@@ -48,8 +48,12 @@ for ((i = 0; i < 200; i++)); do
     sleep 0.1
 done
 if [[ -e $account ]]; then
-    { read -r name; read -r autologin; read -r desktop; IFS= read -r pw; } <"$account"
+    { read -r name; read -r autologin; read -r desktop; IFS= read -r pw; read -r host; } <"$account"
     rm -f "$account"
+    # The machine's name in the app, as the host name.
+    if [[ $host =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+        hostnamectl set-hostname "$host" 2>/dev/null || { echo "$host" >/etc/hostname; hostname "$host"; }
+    fi
     if [[ $name =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && ! getent passwd "$name" >/dev/null && [[ -n $pw ]] &&
         make_account "$name" "$pw" "$autologin"; then
         unset pw

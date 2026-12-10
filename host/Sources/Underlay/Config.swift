@@ -1,7 +1,8 @@
 // The app's settings, in its defaults (`defaults read <bundle id>`): what
 // the settings window shows and the rest of the app reads. A setting of the
-// machine itself (processors, memory, disk, shared folders) is read when
-// the guest starts, so a change waits for the next start.
+// machine itself (processors, memory, disk, shared folders) is kept with
+// the machine (Machines.swift) and read when the guest starts, so a change
+// waits for the next start.
 import AppKit
 import ServiceManagement
 
@@ -43,12 +44,10 @@ enum Config {
         d.object(forKey: key) as? Bool ?? value
     }
 
+    /// The running machine's.
     static var shares: [SharedFolder] {
-        get {
-            guard let data = d.data(forKey: "shares") else { return [] }
-            return (try? JSONDecoder().decode([SharedFolder].self, from: data)) ?? []
-        }
-        set { d.set(try? JSONEncoder().encode(newValue), forKey: "shares") }
+        get { Machines.current.shares }
+        set { Machines.update { $0.shares = newValue } }
     }
 
     /// Adds a folder unless it is shared already.
@@ -100,9 +99,7 @@ enum Config {
 
     /// The disk's size on the Mac: the blocks it has, not its length.
     static var diskUsedBytes: UInt64 {
-        var st = stat()
-        guard stat(Bundled.disk.path, &st) == 0 else { return 0 }
-        return UInt64(st.st_blocks) * 512
+        Machines.current.diskUsedBytes
     }
 
     static func gigabytes(_ bytes: UInt64) -> String {

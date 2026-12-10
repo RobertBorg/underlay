@@ -28,12 +28,13 @@ extension App: NSMenuDelegate {
         menu.removeAllItems()
         let running = vm?.isRunning == true
         let state: String
+        let name = options.bundled ? Machines.current.name : "Linux"
         if !running {
-            state = "Linux is starting"
+            state = "\(name) is starting"
         } else if sleep.manual {
-            state = "Linux is suspended"
+            state = "\(name) is suspended"
         } else {
-            state = "Linux is running · " + Self.since(bootedAt)
+            state = "\(name) is running · " + Self.since(bootedAt)
         }
         menu.addItem(withTitle: state, action: nil, keyEquivalent: "")
         if let m = bootedWith {
@@ -53,6 +54,20 @@ extension App: NSMenuDelegate {
         add(sleep.manual ? "Resume Linux" : "Suspend Linux", #selector(menuSuspend), "s", "pause")
         add("Restart Linux", #selector(menuRestart), "r", "arrow.clockwise")
         add("Shut Down and Quit", #selector(menuStop), "q", "power")
+        if options.bundled {
+            // The other machines, and the way to more of them.
+            let others = NSMenu()
+            for m in Machines.all where m.id != Machines.current.id {
+                let i = others.addItem(withTitle: m.name, action: #selector(menuOpenMachine(_:)), keyEquivalent: "")
+                i.target = self
+                i.representedObject = m.id
+            }
+            if others.items.count > 0 { others.addItem(.separator()) }
+            others.addItem(withTitle: "Manage Machines…", action: #selector(menuMachines), keyEquivalent: "").target = self
+            let i = menu.addItem(withTitle: "Open Another Machine", action: nil, keyEquivalent: "")
+            i.image = NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil)
+            i.submenu = others
+        }
         menu.addItem(.separator())
         add("Settings…", #selector(menuSettings), ",", "gearshape")
         if options.bundled { add("Show Logs", #selector(menuLogs), "", "doc.text") }
@@ -70,6 +85,34 @@ extension App: NSMenuDelegate {
     @objc func menuRestart() { restartGuest() }
     @objc func menuStop() { stop() }
     @objc func menuSettings() { showSettings() }
+    @objc func menuMachines() { showSettings(tab: 5) }
+    @objc func menuOpenMachine(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String, let m = Machines.all.first(where: { $0.id == id }) else { return }
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Open \(m.name)?"
+        alert.informativeText = "\(Machines.current.name) shuts down first, then Underlay opens again on \(m.name)."
+        alert.addButton(withTitle: "Open")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { open(machine: m) }
+    }
+
+    /// Shuts the guest down and has the app open again on another machine.
+    func open(machine m: Machine) {
+        Machines.select(m.id)
+        openAgain = true
+        if vm?.isRunning == true { stop() } else { NSApp.terminate(nil) }
+    }
+
+    /// At the app's end: a shell that waits for this process to be gone
+    /// and opens the bundle again, which then reads the machine to run.
+    func openAgainAfterExit() {
+        guard openAgain, options.bundled else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+        try? p.run()
+    }
     @objc func menuLogs() { showLogs() }
     @objc func menuHUD() { toggleHUD() }
 
@@ -115,17 +158,19 @@ extension App: NSMenuDelegate {
     }
 
     /// Puts the guest's screens away and shows the settings in their place.
-    func showSettings() {
+    func showSettings(tab: Int? = nil) {
         if settings == nil {
             let s = SettingsWindow()
             s.model.onPrefs = { [weak self] in self?.prefs.resend() }
             s.model.onHUD = { [weak self] in self?.windows.keys.forEach { self?.showHUD($0) } }
             s.model.onRestart = { [weak self] in self?.restartGuest() }
             s.model.onLogs = { [weak self] in self?.showLogs() }
+            s.model.onOpen = { [weak self] in self?.open(machine: $0) }
             s.onClose = { [weak self] in self?.settingsClosed() }
             settings = s
         }
         settings?.model.booted = vm?.isRunning == true ? bootedWith : nil
+        if let tab { settings?.model.tab = tab }
         hideEscape()
         if !away && !options.windowed {
             settingsFromLinux = NSApp.isActive && !NSApp.isHidden
@@ -190,6 +235,11 @@ extension App: NSMenuDelegate {
             sleep.manual = false
             control?.send(Proto.wake())
         }
+        // Not from under a window of the app's own that has them (an alert).
+        if NSApp.keyWindow == nil, NSApp.modalWindow == nil {
+            (windows.values.first { $0.screen == NSScreen.main } ?? windows.values.first)?.makeKeyAndOrderFront(nil)
+        }
+        windows.values.forEach { $0.makeFirstResponder($0.view) }
         takePointer()
         sendClipboard()
     }

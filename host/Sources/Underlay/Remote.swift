@@ -19,7 +19,8 @@ final class Remote {
         guard let path = env["UNDERLAY_UI"] else { return nil }
         if let a = env["UNDERLAY_ACCOUNT"]?.split(separator: " ").map(String.init), a.count >= 2 {
             app.firstAccount = FirstAccount(name: a[0], password: a[1], autologin: true,
-                                            desktop: a.count > 2 ? Desktop(name: a[2]) ?? .none : .none)
+                                            desktop: a.count > 2 ? Desktop(name: a[2]) ?? .none : .none,
+                                            host: a.count > 3 ? a[3] : "")
         }
         Thread.detachNewThread {
             while true {
@@ -54,6 +55,20 @@ final class Remote {
             }
         case "keys": app.escape == nil ? app.showEscape() : app.hideEscape()
         case "snap" where w.count == 2: app.display.snapshot(to: URL(fileURLWithPath: w[1]))
+        case "hud": app.toggleHUD()
+        case "focus":
+            // Whether keys typed now would reach the guest.
+            let key = NSApp.keyWindow as? ScreenWindow
+            NSLog("Underlay: focus: app active %d, key window the guest's %d, its view first responder %d",
+                  NSApp.isActive ? 1 : 0, key != nil ? 1 : 0, key.map { $0.firstResponder === $0.view } == true ? 1 : 0)
+        case "window" where w.count == 2:
+            // The guest's window alone, as it is on the Mac's screen: the
+            // app's own layers over the guest's picture included.
+            guard let win = app.windows.values.first else { break }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", String(win.windowNumber), w[1]]
+            try? p.run()
         case "shot" where w.count == 2:
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")

@@ -14,6 +14,8 @@ struct FirstAccount {
     let password: String
     let autologin: Bool
     let desktop: Desktop
+    /// The guest's host name; empty leaves the image's.
+    var host = ""
 
     /// The rules useradd and the guest's firstboot hold a name to.
     static func nameProblem(_ n: String) -> String? {

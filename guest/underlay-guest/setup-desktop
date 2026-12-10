@@ -99,7 +99,8 @@ case $desktop in
         give plasma/kcminputrc .config/kcminputrc
         give plasma/kwinrc .config/kwinrc
         give plasma/powerdevilrc .config/powerdevilrc
-        give plasma/kscreenlockerrc .config/kscreenlockerrc ;;
+        give plasma/kscreenlockerrc .config/kscreenlockerrc
+        give plasma/kwalletrc .config/kwalletrc ;;
     gnome)
         install -Dm644 "$share/gnome/00-underlay" /etc/dconf/db/local.d/00-underlay
         install -Dm644 /dev/stdin /etc/dconf/profile/user <<<$'user-db:user\nsystem-db:local'

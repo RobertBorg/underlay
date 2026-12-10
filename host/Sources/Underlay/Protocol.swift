@@ -10,7 +10,7 @@ enum Proto {
     static let absMax: Int32 = 32767
 
     enum Kind: UInt16 {
-        case hello = 1, input = 2, shown = 3, stop = 4, displays = 5, wake = 6, notch = 7, power = 8, clip = 9, prefs = 10, account = 11, sleep = 12, suspended = 13
+        case hello = 1, input = 2, shown = 3, stop = 4, displays = 5, wake = 6, notch = 7, power = 8, clip = 9, prefs = 10, account = 11, sleep = 12, suspended = 13, stats = 14
     }
 
     // Display channel message ids and the surfaces per scanout.
@@ -130,6 +130,11 @@ enum Proto {
         p.append(le: UInt16(pw.count))
         p.append(contentsOf: name)
         p.append(contentsOf: pw)
+        let host = Array(a.host.utf8)
+        if !host.isEmpty {
+            p.append(UInt8(host.count))
+            p.append(contentsOf: host)
+        }
         return frame(.account, p)
     }
 

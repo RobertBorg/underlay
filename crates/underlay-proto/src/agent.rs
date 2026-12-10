@@ -180,6 +180,7 @@ mod tests {
                 password: "pw".into(),
                 autologin: false,
                 desktop: crate::Desktop::Hyprland,
+                host: "box".into(),
             }),
             Msg::Prefs(Prefs {
                 timezone: Some("Europe/Berlin".into()),

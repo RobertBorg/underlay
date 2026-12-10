@@ -134,7 +134,7 @@ impl Control {
                     Frame::Prefs(p) => agent.prefs(p),
                     Frame::Account(a) => agent.account(a),
                     Frame::Sleep => agent.sleep(),
-                    Frame::Suspended => log::warn!("control: the app sent a frame that is ours to send"),
+                    Frame::Suspended | Frame::Stats(_) => log::warn!("control: the app sent a frame that is ours to send"),
                     Frame::Stop => return Ok(()),
                 }
             }

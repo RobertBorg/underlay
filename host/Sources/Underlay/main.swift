@@ -108,6 +108,10 @@ final class App: NSObject, NSApplicationDelegate {
     var settingsFromLinux = false
     /// The guest is shutting down to be started again.
     var restarting = false
+    /// Two fingers or more are on the trackpad (see `scrolling`).
+    var fingersScrolling = false
+    /// Open the app again once it has ended: another machine was chosen.
+    var openAgain = false
     var bootedAt = Date()
     var bootedWith: MachineSettings?
     var usr1: DispatchSourceSignal?
@@ -128,6 +132,8 @@ final class App: NSObject, NSApplicationDelegate {
             // The window offered the permission; do not ask again.
             UserDefaults.standard.set(true, forKey: "askedAccessibility")
             self?.firstAccount = account
+            // The machine's name in the app is the guest's host name.
+            if self?.options.bundled == true { self?.firstAccount?.host = Machines.current.hostName }
             self?.onboarding = nil
             self?.launch()
         }
@@ -274,10 +280,12 @@ final class App: NSObject, NSApplicationDelegate {
             self?.prefs.resend()
             if let a = self?.firstAccount { self?.control.send(Proto.account(a)) }
             self?.clipboard.newBoot()
+            Stutter.newBoot()
             if NSApp.isActive { self?.sendClipboard() }
         }, onFrame: { [clipboard, sleep] kind, payload in
             if kind == Proto.Kind.clip.rawValue { clipboard.feed(payload) }
             if kind == Proto.Kind.suspended.rawValue { DispatchQueue.main.async { sleep.guestSuspended() } }
+            if kind == Proto.Kind.stats.rawValue { Stutter.stats(payload) }
         }) {}
 
         let screens = Screens.current()
@@ -398,8 +406,27 @@ final class App: NSObject, NSApplicationDelegate {
             windows.values.forEach { $0.orderOut(nil) }
             return
         }
-        windows.values.first { $0.screen == NSScreen.main }?.makeKey()
-        if NSApp.isActive { takePointer() }
+        takeInput()
+    }
+
+    /// What shows is what gets the keys: while the guest's screens cover
+    /// the Mac's, the app is the active one and a screen of the guest's its
+    /// key window, with no click to make it so. A guest that comes up while
+    /// another app is in front (a long first boot) takes over as its
+    /// picture does.
+    func takeInput() {
+        guard !away, !windows.isEmpty, !NSApp.isHidden, !options.background else { return }
+        // Not from under a window of the app's own that has them (an alert).
+        if NSApp.keyWindow == nil, NSApp.modalWindow == nil {
+            (windows.values.first { $0.screen == NSScreen.main } ?? windows.values.first)?.makeKeyAndOrderFront(nil)
+        }
+        windows.values.forEach { $0.makeFirstResponder($0.view) }
+        if NSApp.isActive {
+            takePointer()
+        } else if !options.windowed {
+            // Becoming active calls cameBack(), which takes the pointer.
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     /// The guest takes the pointer while Underlay is in front (not in a
@@ -474,8 +501,24 @@ final class App: NSObject, NSApplicationDelegate {
     /// can note when it left.
     func sendInput(_ device: UInt8, _ events: [Proto.Event]) {
         control.send(Proto.input(device, events))
-        if device != Proto.keyboard { Stutter.input(at: uptimeNs()) }
+        if device != Proto.keyboard { Stutter.input(at: uptimeNs(), scroll: scrolling(device, events)) }
         if display.trace.isOn { display.trace.input(device: device, sentNs: uptimeNs()) }
+    }
+
+    /// Whether a pointer report is of a scroll: a wheel's step, or the
+    /// trackpad with two fingers or more on it. The guest redraws at each
+    /// of those, which the frame statistics go by.
+    private func scrolling(_ device: UInt8, _ events: [Proto.Event]) -> Bool {
+        if device == Proto.touchpad {
+            // BTN_TOOL_FINGER says one finger is down; the other tool keys
+            // (DOUBLETAP 0x14d and on, QUINTTAP 0x148) say more are.
+            for e in events where e.type == 1 && (e.code == 0x148 || (0x14d...0x14f).contains(e.code)) {
+                fingersScrolling = e.value != 0
+            }
+            return fingersScrolling
+        }
+        // EV_REL: REL_HWHEEL 6, REL_WHEEL 8 and their high-resolution kin.
+        return events.contains { $0.type == 2 && [6, 8, 11, 12].contains($0.code) }
     }
 
     func open(_ slot: Int, on screen: NSScreen) {
@@ -676,6 +719,8 @@ final class App: NSObject, NSApplicationDelegate {
         if away { goToLinux() }
         return true
     }
+
+    func applicationWillTerminate(_ note: Notification) { openAgainAfterExit() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let vm, vm.isRunning else { return .terminateNow }

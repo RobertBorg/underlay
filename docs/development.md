@@ -107,15 +107,24 @@ vendored libraries with every non-system library they load (install names
 rewritten to `@rpath`), the Vulkan driver's manifest, and the image packed
 with LZFSE (`Underlay --pack-image`). Opened with no arguments, the app
 unpacks the image on first run into
-`~/Library/Application Support/Underlay/disk.img`, sparse, grows the file
-to its set size, starts `gvproxy` with no port forwards and boots the disk.
+`~/Library/Application Support/Underlay/machines/ID/disk.img`, sparse,
+grows the file to its set size, starts `gvproxy` with no port forwards and
+boots the disk. A machine is one Linux installation: its folder holds the
+disk and `machine.json` (name, processors, memory, disk size, shared
+folders; `Machines.swift`). The settings window's Machines tab makes,
+renames, copies (an APFS clone, which takes no room until the two differ)
+and deletes them, and it and the menu bar item open another: the running
+guest shuts down and the app opens again on the one chosen, as one runs
+at a time. A new machine starts with the first run, and its name is the
+guest's host name. A disk from before machines, at `Underlay/disk.img`,
+becomes the machine `linux` at the next start.
 The guest's serial console goes to `~/Library/Logs/Underlay/console.log`.
 
 Settings are in the app's settings window (`Settings.swift`, kept in the
-app's defaults by `Config.swift`), or `defaults write
-io.github.seg6.underlay KEY -int N`: `cpus` (default: all but two),
-`memoryMiB` (half the Mac's memory), `diskGiB` (128; the disk only
-grows). Those and the shared folders are read when the guest starts; the
+app's defaults by `Config.swift`); a machine's own are in its
+`machine.json`: `cpus` (0, the default, is all but two), `memoryMiB`
+(half the Mac's memory), `diskGiB` (128; the disk only grows) and the
+shared folders. Those are read when the guest starts; the
 window says when a change waits for a restart. `UNDERLAY_SSH_PORT=2222` in the environment
 forwards that port to the guest's SSH, for development: images built
 with a key have sshd on; the shipped image, like a fresh Arch install,
@@ -156,19 +165,31 @@ and has the modes it has on the Mac, so the guest's user writes where the
 Mac's user can and nothing about Linux ownership is kept in extended
 attributes. A share can be read-only.
 
-Whether or
-not they show, every hitch, a gap in frames that came at the full rate
-on both sides, goes to the app's log as `hitch on screen N`, marked when
-a shader compile came with it, and followed by the way of the last five
-frames, in milliseconds after the vsync before the gap: when the guest
-was let go to draw each (`go`, and whether on the vsync timeline or on
-the app's report), when its flush reached `underlayd` (`flush`), when the
-app got it (`got`) and gave it to the layer (`set`). A long `go` to
-`flush` is the guest's time, which includes the host running the guest's
-GPU commands (a shader compile above all); `flush` to `got` is
-`underlayd`'s copy. The line also counts the pointer reports sent while
-the late frame was awaited: with none the picture may simply have had no
-reason to change (a finger at rest counts as a hitch). With the Accessibility permission (asked once,
+The figures (`Stutter.swift`): frames shown in the last second and frames
+the guest drew, a bar a frame for the last three seconds against the
+display's refresh, the frame time's median, 99th percentile and worst, the
+time from the guest's flush to the glass and its parts (`underlayd`'s
+copy, the app, the wait for the vsync), how the guest was let go for its
+frames (on the display's clock, or by the deadline), the hitches by cause,
+and the GPU driver's count of pipelines compiled and draws that waited for
+one.
+
+A hitch is a late frame in a moving picture: a gap of more than two and a
+half vsyncs between frames that came at the full rate on both sides. Such
+a gap is not always a late frame (an animation ends, another begins), so
+each is given a cause from what is known, and only a known cause counts:
+`shader`, a draw waited for the driver to compile (the driver counts,
+Mesa patch 0008, and `underlayd` reports it); `host`, the frame was here
+more than a vsync before it showed, or the guest was let go late; `guest`,
+the guest took long while two fingers were on the trackpad or a wheel
+turned, which redraws at every step. The rest are `pauses`, counted apart.
+Whether or not the figures show, every gap goes to the app's log as
+`hitch on screen N` or `gap on screen N` with its cause, the pointer
+reports sent meanwhile, and the way of the last five frames in
+milliseconds after the vsync before the gap: when the guest was let go to
+draw each (`go`, and whether on the vsync timeline or on the app's
+report), when its flush reached `underlayd` (`flush`), when the app got
+it (`got`) and gave it to the layer (`set`). With the Accessibility permission (asked once,
 on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
 Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
 An ad hoc signed build is a new app to macOS each time, so the permission

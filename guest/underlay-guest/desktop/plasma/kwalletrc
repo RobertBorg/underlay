@@ -1,0 +1,8 @@
+# Underlay: no KDE wallet. Nothing unlocks one at login here (the session
+# starts from the console, without the wallet's PAM module), so its first
+# use would open a set-up window, and behind the window of the program that
+# asked: Chromium loads no page until that window is answered. Without the
+# wallet, programs keep their secrets in their own files, as they do on a
+# desktop that has none. Delete this file to have the wallet back.
+[Wallet]
+Enabled=false

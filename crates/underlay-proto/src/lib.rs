@@ -88,6 +88,9 @@ pub enum Kind {
     /// After a [`Kind::Sleep`] the Mac may go on to sleep; without one the
     /// guest suspended by itself, and the app puts the Mac to sleep.
     Suspended = 13,
+    /// VMM to app: the GPU driver's shader compiles so far, a [`Stats`],
+    /// whenever they changed; for the app's frame statistics.
+    Stats = 14,
 }
 
 impl Kind {
@@ -106,6 +109,7 @@ impl Kind {
             11 => Kind::Account,
             12 => Kind::Sleep,
             13 => Kind::Suspended,
+            14 => Kind::Stats,
             _ => return None,
         })
     }
@@ -266,6 +270,9 @@ pub struct Account {
     pub autologin: bool,
     /// What the guest sets up for the account on its first boot.
     pub desktop: Desktop,
+    /// The guest's host name, the machine's name in the app; empty leaves
+    /// the image's.
+    pub host: String,
 }
 
 /// A desktop the guest can set itself up with (`setup-desktop` in the
@@ -312,12 +319,17 @@ impl std::fmt::Debug for Account {
 
 impl Account {
     /// `u8 flags` (bit 0: autologin; bits 1 and 2: the [`Desktop`]), `u8 name length`, `u16 password
-    /// length`, the name, the password; UTF-8.
+    /// length`, the name, the password; UTF-8. Then, where there is a host
+    /// name, `u8 length` and the name; a frame may end before it.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = vec![self.autologin as u8 | (self.desktop as u8) << 1, self.name.len() as u8];
         b.extend_from_slice(&(self.password.len() as u16).to_le_bytes());
         b.extend_from_slice(self.name.as_bytes());
         b.extend_from_slice(self.password.as_bytes());
+        if !self.host.is_empty() {
+            b.push(self.host.len() as u8);
+            b.extend_from_slice(self.host.as_bytes());
+        }
         b
     }
 
@@ -327,14 +339,18 @@ impl Account {
         }
         let name_len = b[1] as usize;
         let pw_len = u16::from_le_bytes([b[2], b[3]]) as usize;
-        if b.len() != 4 + name_len + pw_len {
-            return None;
-        }
+        let end = 4 + name_len + pw_len;
+        let host = match b.get(end..)? {
+            [] => "",
+            [len, host @ ..] if host.len() == *len as usize => std::str::from_utf8(host).ok()?,
+            _ => return None,
+        };
         let a = Account {
             name: std::str::from_utf8(&b[4..4 + name_len]).ok()?.to_owned(),
-            password: std::str::from_utf8(&b[4 + name_len..]).ok()?.to_owned(),
+            password: std::str::from_utf8(&b[4 + name_len..end]).ok()?.to_owned(),
             autologin: b[0] & 1 == 1,
             desktop: Desktop::from_bits(b[0] >> 1),
+            host: host.to_owned(),
         };
         a.valid().then_some(a)
     }
@@ -351,6 +367,17 @@ impl Account {
             && !self.password.is_empty()
             && self.password.len() <= 1024
             && !self.password.contains(['\n', '\r', '\0'])
+            && Self::host_valid(&self.host)
+    }
+
+    /// Empty, or a host name's one label: letters, digits and hyphens
+    /// inside it, at most 63.
+    fn host_valid(h: &str) -> bool {
+        let b = h.as_bytes();
+        b.len() <= 63
+            && b.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            && b.first() != Some(&b'-')
+            && b.last() != Some(&b'-')
     }
 }
 
@@ -496,6 +523,52 @@ pub enum Frame {
     Account(Account),
     Sleep,
     Suspended,
+    Stats(Stats),
+}
+
+/// What the GPU driver has compiled since the guest started, and what of
+/// it the guest's drawing waited for: a pipeline a draw needs before its
+/// compile is done holds that draw, and so its frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stats {
+    /// Render pipelines compiled, and the time in them.
+    pub compiles: u64,
+    pub compile_ns: u64,
+    /// Draws that waited for a compile, and the time they waited.
+    pub waits: u64,
+    pub wait_ns: u64,
+    /// The newest wait: when it ended (the host's CLOCK_UPTIME_RAW) and
+    /// how long it was.
+    pub last_wait_end_ns: u64,
+    pub last_wait_ns: u64,
+}
+
+impl Stats {
+    pub const LEN: usize = 48;
+
+    pub fn fields(&self) -> [u64; 6] {
+        [self.compiles, self.compile_ns, self.waits, self.wait_ns, self.last_wait_end_ns, self.last_wait_ns]
+    }
+
+    pub fn from_fields(f: [u64; 6]) -> Stats {
+        Stats { compiles: f[0], compile_ns: f[1], waits: f[2], wait_ns: f[3], last_wait_end_ns: f[4], last_wait_ns: f[5] }
+    }
+
+    /// Six `u64`, little-endian, in the order of the fields.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.fields().iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Stats> {
+        if b.len() != Self::LEN {
+            return None;
+        }
+        let mut f = [0u64; 6];
+        for (i, v) in f.iter_mut().enumerate() {
+            *v = u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().ok()?);
+        }
+        Some(Stats::from_fields(f))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -549,6 +622,7 @@ impl Frame {
             Frame::Account(_) => Kind::Account,
             Frame::Sleep => Kind::Sleep,
             Frame::Suspended => Kind::Suspended,
+            Frame::Stats(_) => Kind::Stats,
         }
     }
 
@@ -584,6 +658,7 @@ impl Frame {
                 out.extend_from_slice(&host_time_ns.to_le_bytes());
             }
             Frame::Stop | Frame::Wake | Frame::Sleep | Frame::Suspended => {}
+            Frame::Stats(s) => out.extend_from_slice(&s.to_bytes()),
             Frame::Notch(n) => out.extend_from_slice(&n.to_bytes()),
             Frame::Power(p) => out.extend_from_slice(&p.to_bytes()),
             Frame::Clip(c) => out.extend_from_slice(&c.to_bytes()),
@@ -701,6 +776,7 @@ impl Frame {
             Kind::Sleep if p.is_empty() => Frame::Sleep,
             Kind::Suspended if p.is_empty() => Frame::Suspended,
             Kind::Sleep | Kind::Suspended => return Err(bad),
+            Kind::Stats => Frame::Stats(Stats::from_bytes(p).ok_or(bad)?),
         };
         Ok((frame, HEADER_LEN + len))
     }
@@ -747,8 +823,16 @@ mod tests {
             password: "correct horse".into(),
             autologin: true,
             desktop: Desktop::Plasma,
+            host: "work-2".into(),
         };
         roundtrip(Frame::Account(a.clone()));
+        let old = Account { host: String::new(), ..a.clone() };
+        roundtrip(Frame::Account(old.clone()));
+        assert_eq!(Account::from_bytes(&old.to_bytes()), Some(old));
+        assert!(!Account { host: "-x".into(), ..a.clone() }.valid() && !Account { host: "A b".into(), ..a.clone() }.valid());
+        let mut cut = a.to_bytes();
+        cut.pop();
+        assert_eq!(Account::from_bytes(&cut), None);
         assert!(!format!("{a:?}").contains("horse"));
         let bad = |name: &str, password: &str| {
             !Account {
@@ -756,6 +840,7 @@ mod tests {
                 password: password.into(),
                 autologin: false,
                 desktop: Desktop::None,
+                host: String::new(),
             }
             .valid()
         };
@@ -768,6 +853,7 @@ mod tests {
         roundtrip(Frame::Clip(Clip::chunks(7, "image/png", &[1, 2, 3])[0].clone()));
         roundtrip(Frame::Sleep);
         roundtrip(Frame::Suspended);
+        roundtrip(Frame::Stats(Stats::from_fields([1, 2, 3, 4, 5, 6])));
         roundtrip(Frame::Power(Power {
             ac_online: false,
             present: true,

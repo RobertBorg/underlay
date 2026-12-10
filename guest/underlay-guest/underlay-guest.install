@@ -48,6 +48,23 @@ trim() {
     systemctl enable fstrim.timer >/dev/null 2>&1 || true
 }
 
+# A Plasma set up before the package gave it a kwalletrc: the wallet's first
+# use opens a set-up window behind the program that asked, and Chromium
+# loads nothing until it is answered. Where no wallet was ever made, the
+# account gets the file a new one gets (desktop/plasma/kwalletrc).
+no_wallet_window() {
+    grep -qs startplasma /etc/underlay/session || return 0
+    local home user
+    for home in /home/*; do
+        [ -d "$home/.config" ] || continue
+        grep -qs '^Enabled=' "$home/.config/kwalletrc" && continue
+        ls "$home"/.local/share/kwalletd/*.kwl >/dev/null 2>&1 && continue
+        user=$(stat -c %U "$home")
+        install -m644 -o "$user" -g "$(id -gn "$user")" \
+            /usr/share/underlay/desktop/plasma/kwalletrc "$home/.config/kwalletrc" || true
+    done
+}
+
 # var-lib-machines.mount (machinectl's image store in /var/lib/machines.raw)
 # is pulled in by remote-fs.target on every boot and, being a mount unit,
 # waits out systemd's mount rate limit before finding it has nothing to
@@ -66,5 +83,6 @@ post_upgrade() {
     set_locale
     add_repo
     trim
+    no_wallet_window
     systemctl enable underlay-esp.service underlay-repo.service underlay-shares.service >/dev/null 2>&1 || true
 }

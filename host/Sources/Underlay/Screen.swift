@@ -164,6 +164,10 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
         acceptsMouseMovedEvents = true
         backgroundColor = .black
         contentView = view
+        // Keys go to the first responder, which is the window itself until
+        // a click makes it the view: the guest's keys must not wait for one.
+        initialFirstResponder = view
+        makeFirstResponder(view)
         delegate = self
         if covering {
             level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)

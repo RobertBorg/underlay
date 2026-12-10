@@ -12,9 +12,9 @@
 //                                         start, so a new install's first
 //                                         frames find them cached
 //
-// Settings (the settings window, or `defaults write <bundle id> <key>
-// <value>`): cpus, memoryMiB, diskGiB, and the shared folders of
-// Config.swift. The disk only ever grows. For development, UNDERLAY_SSH_PORT
+// The machine's own settings (processors, memory, disk size, shared
+// folders) are in its machine.json (Machines.swift), which the settings
+// window writes. The disk only ever grows. For development, UNDERLAY_SSH_PORT
 // forwards that port on 127.0.0.1 to the guest's SSH.
 import Compression
 import Foundation
@@ -39,7 +39,7 @@ enum Bundled {
         return base.appendingPathComponent("Underlay")
     }
 
-    static var disk: URL { support.appendingPathComponent("disk.img") }
+    static var disk: URL { Machines.current.disk }
 
     /// The guest's serial console, for when the screen shows nothing useful.
     static var consoleLog: URL {
@@ -51,18 +51,18 @@ enum Bundled {
     static var underlaydLog: URL { consoleLog.deletingLastPathComponent().appendingPathComponent("underlayd.log") }
 
     static var cpus: Int {
-        let n = UserDefaults.standard.integer(forKey: "cpus")
+        let n = Machines.current.cpus
         // Leave two cores to macOS and the app.
         return n > 0 ? n : max(2, ProcessInfo.processInfo.activeProcessorCount - 2)
     }
 
     static var memoryMiB: Int {
-        let n = UserDefaults.standard.integer(forKey: "memoryMiB")
+        let n = Machines.current.memoryMiB
         return n > 0 ? n : Int(ProcessInfo.processInfo.physicalMemory / 2 / (1 << 20))
     }
 
     static var diskBytes: UInt64 {
-        let n = UserDefaults.standard.integer(forKey: "diskGiB")
+        let n = Machines.current.diskGiB
         return UInt64(n > 0 ? n : 128) << 30
     }
 
@@ -70,7 +70,7 @@ enum Bundled {
     /// the guest grows its root partition into it at boot.
     static func prepareDisk(progress: ((Double) -> Void)? = nil) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: support, withIntermediateDirectories: true)
+        try fm.createDirectory(at: disk.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !fm.fileExists(atPath: disk.path) {
             NSLog("Underlay: unpacking the image to %@", disk.path)
             let partial = disk.appendingPathExtension("partial")
