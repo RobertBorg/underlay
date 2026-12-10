@@ -194,6 +194,17 @@ the next commit), and one to draw into. The small animation now costs
 WindowServer 0.14 ms a frame; a frame that changes nearly everything costs
 what the single layer did.
 
+A compositor can also put a full-screen client's own buffer on the plane
+instead of drawing it into its own each frame. Clients draw in ARGB or,
+from Vulkan and GLES, ABGR, so kernel patch 0105 offers those formats, and
+`underlayd` copies an RGBA-ordered scanout with a compute kernel, since a
+blit cannot reorder channels; it costs what the blit does. Full-screen
+Chromium showing the WebGL aquarium (500 fish, 120 fps) then takes 46–49%
+of the GPU instead of 52–54%. Hyprland 0.57 does not do it yet: it compares
+a client's opaque region, in surface coordinates, with the buffer's size in
+pixels, so at scale 2 no client whose buffer has alpha counts as opaque.
+The figures are with that comparison fixed.
+
 Revisit for the zero-copy path (scanout blobs allocated as IOSurfaces) if
 the blit shows up in the `frames` suite, and for pacing: the guest's flip
 is still completed when the blit is, not when the frame is on the panel.

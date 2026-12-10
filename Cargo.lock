@@ -1111,6 +1111,7 @@ dependencies = [
  "mach2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-foundation",
  "objc2-io-surface",
  "objc2-metal",
  "underlay-proto",

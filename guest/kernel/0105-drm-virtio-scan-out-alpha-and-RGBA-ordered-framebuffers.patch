@@ -1,0 +1,62 @@
+From: seg6 <hi@seg6.space>
+Date: Thu, 10 Dec 2026 01:30:00 +0100
+Subject: [PATCH] drm/virtio: scan out alpha and RGBA-ordered framebuffers
+
+The primary plane offers XRGB8888 only. A compositor that shows a
+fullscreen client's buffer directly has to put that buffer on the
+plane in the client's own format, and clients draw into ARGB8888 or,
+from Vulkan and GLES, ABGR8888 as often as into XRGB8888. The atomic
+check turns those away, and the compositor draws the client into its
+own XRGB8888 buffer every frame instead.
+
+The device has scanout formats for all of them, and the translation
+already covers ARGB8888. Offer ARGB8888, XBGR8888 and ABGR8888 on the
+primary plane, translate the RGBA-ordered two, and accept them when a
+framebuffer is created. XRGB8888 stays first, the preferred format.
+---
+ drivers/gpu/drm/virtio/virtgpu_display.c |    4 +++-
+ drivers/gpu/drm/virtio/virtgpu_plane.c   |    9 +++++++++
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/virtio/virtgpu_display.c b/drivers/gpu/drm/virtio/virtgpu_display.c
+--- a/drivers/gpu/drm/virtio/virtgpu_display.c
++++ b/drivers/gpu/drm/virtio/virtgpu_display.c
+@@ -355,7 +355,9 @@
+ 	int ret;
+ 
+ 	if (mode_cmd->pixel_format != DRM_FORMAT_HOST_XRGB8888 &&
+-	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888)
++	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888 &&
++	    mode_cmd->pixel_format != DRM_FORMAT_XBGR8888 &&
++	    mode_cmd->pixel_format != DRM_FORMAT_ABGR8888)
+ 		return ERR_PTR(-ENOENT);
+ 
+ 	/* lookup object associated with res handle */
+diff --git a/drivers/gpu/drm/virtio/virtgpu_plane.c b/drivers/gpu/drm/virtio/virtgpu_plane.c
+--- a/drivers/gpu/drm/virtio/virtgpu_plane.c
++++ b/drivers/gpu/drm/virtio/virtgpu_plane.c
+@@ -47,6 +47,9 @@
+ 
+ static const uint32_t virtio_gpu_formats[] = {
+ 	DRM_FORMAT_HOST_XRGB8888,
++	DRM_FORMAT_HOST_ARGB8888,
++	DRM_FORMAT_XBGR8888,
++	DRM_FORMAT_ABGR8888,
+ };
+ 
+ static const uint32_t virtio_gpu_cursor_formats[] = {
+@@ -70,6 +73,12 @@
+ 	case DRM_FORMAT_BGRA8888:
+ 		format = VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM;
+ 		break;
++	case DRM_FORMAT_XBGR8888:
++		format = VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM;
++		break;
++	case DRM_FORMAT_ABGR8888:
++		format = VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM;
++		break;
+ 	default:
+ 		/*
+ 		 * This should not happen, we handle everything listed
+-- 
+2.47.0

@@ -17,10 +17,11 @@ use objc2_io_surface::{
     IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow, kIOSurfaceHeight,
     kIOSurfacePixelFormat, kIOSurfaceWidth,
 };
+use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat, MTLResourceOptions, MTLSize, MTLStorageMode,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLOrigin, MTLPixelFormat,
+    MTLResourceOptions, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_int, c_void};
@@ -128,8 +129,20 @@ impl Displays {
 
 type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 
-/// 'BGRA', the only layout the guest is offered.
+/// 'BGRA', the layout of the surfaces the app shows.
 const PIXEL_FORMAT_BGRA: i32 = 0x42475241;
+/// Copies a region of a scanout in another channel order into a surface:
+/// texture reads and writes put the channels in each one's own order. A
+/// scanout has no alpha, so the copy is opaque.
+const CONVERT: &str = "#include <metal_stdlib>
+using namespace metal;
+kernel void convert(texture2d<float, access::read> src [[texture(0)]],
+                    texture2d<float, access::write> dst [[texture(1)]],
+                    constant uint2 &origin [[buffer(0)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    uint2 p = origin + gid;
+    dst.write(float4(src.read(p).rgb, 1.0), p);
+}";
 /// How long to wait for the app to let go of a surface before dropping a frame.
 const FREE_SURFACE_WAIT: Duration = Duration::from_millis(12);
 const ROW_ALIGN: usize = 64;
@@ -214,6 +227,8 @@ struct Scanout {
     dropped_damage: Option<Region>,
     /// What changed in frames the app was not told of.
     unsent: Option<Region>,
+    /// 2D frames come in RGBA order, to be put in the surfaces' BGRA.
+    rgba: bool,
 }
 
 impl Scanout {
@@ -246,6 +261,8 @@ pub struct Display {
     /// Textures over guest memory, by virtio-gpu resource id.
     blobs: HashMap<u32, Texture>,
     generation: u32,
+    /// Built when a scanout first comes in RGBA order.
+    convert: Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
 }
 
 fn new_surface(width: u32, height: u32) -> Option<CFRetained<IOSurfaceRef>> {
@@ -277,6 +294,7 @@ fn new_surface(width: u32, height: u32) -> Option<CFRetained<IOSurfaceRef>> {
 fn guest_format(format: u32) -> Option<MTLPixelFormat> {
     match format {
         krun::DISPLAY_FORMAT_B8G8R8A8_UNORM | krun::DISPLAY_FORMAT_B8G8R8X8_UNORM => Some(MTLPixelFormat::BGRA8Unorm),
+        krun::DISPLAY_FORMAT_R8G8B8A8_UNORM | krun::DISPLAY_FORMAT_R8G8B8X8_UNORM => Some(MTLPixelFormat::RGBA8Unorm),
         _ => None,
     }
 }
@@ -315,7 +333,29 @@ impl Display {
             scanouts: Vec::new(),
             blobs: HashMap::new(),
             generation: 0,
+            convert: None,
         })
+    }
+
+    fn convert(&mut self) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, i32> {
+        if let Some(c) = &self.convert {
+            return Ok(c.clone());
+        }
+        let built = self
+            .device
+            .newLibraryWithSource_options_error(&NSString::from_str(CONVERT), None)
+            .and_then(|l| {
+                let f = l
+                    .newFunctionWithName(&NSString::from_str("convert"))
+                    .expect("the library defines convert");
+                self.device.newComputePipelineStateWithFunction_error(&f)
+            });
+        let c = built.map_err(|e| {
+            log::error!("RGBA scanouts unsupported: {e}");
+            krun::DISPLAY_ERR_INTERNAL
+        })?;
+        self.convert = Some(c.clone());
+        Ok(c)
     }
 
     fn scanout(&mut self, id: u32) -> Result<&mut Scanout, i32> {
@@ -326,14 +366,16 @@ impl Display {
     }
 
     fn configure(&mut self, id: u32, width: u32, height: u32, format: u32) -> Result<(), i32> {
-        if guest_format(format).is_none() || width == 0 || height == 0 {
+        let Some(pixel_format) = guest_format(format).filter(|_| width != 0 && height != 0) else {
             log::warn!("scanout {id}: unsupported {width}x{height} format {format}");
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
-        }
+        };
+        let rgba = pixel_format == MTLPixelFormat::RGBA8Unorm;
         if let Ok(s) = self.scanout(id)
             && s.width == width
             && s.height == height
         {
+            s.rgba = rgba;
             return Ok(());
         }
         let mut ring = Vec::with_capacity(RING);
@@ -371,6 +413,7 @@ impl Display {
             damage: VecDeque::new(),
             dropped_damage: None,
             unsent: None,
+            rgba,
         });
         Ok(())
     }
@@ -468,14 +511,21 @@ impl Display {
         let s = self.scanout(id)?;
         let index = s.writing.take().ok_or(krun::DISPLAY_ERR_INVALID_PARAM)?;
         // 2D frames (the console) are XRGB with the X byte usually zero,
-        // which the window would take as fully transparent.
+        // which the window would take as fully transparent. RGBA-ordered
+        // ones also swap red and blue.
         let surface = &s.ring[index].surface;
         let pixels = surface.bytes_per_row() / 4 * s.height as usize;
         // SAFETY: the surface is locked since `alloc_frame` and holds
         // `pixels` 4-byte pixels, rows back to back (checked there).
         let px = unsafe { std::slice::from_raw_parts_mut(surface.base_address().as_ptr().cast::<u32>(), pixels) };
-        for p in px {
-            *p |= 0xff00_0000;
+        if s.rgba {
+            for p in px {
+                *p = 0xff00_0000 | (*p & 0xff00) | (*p >> 16 & 0xff) | (*p & 0xff) << 16;
+            }
+        } else {
+            for p in px {
+                *p |= 0xff00_0000;
+            }
         }
         // SAFETY: unlocking the lock taken in `alloc_frame`.
         unsafe {
@@ -579,6 +629,11 @@ impl Display {
     fn present_blob(&mut self, id: u32, b: &krun_display_blob, damage: Option<&krun_rect>) -> Result<bool, i32> {
         let flush_ns = now_ns();
         let source = self.blob_texture(b)?;
+        // A blit copies bytes; channels in another order need a shader.
+        let convert = match source.pixelFormat() {
+            MTLPixelFormat::BGRA8Unorm => None,
+            _ => Some(self.convert()?),
+        };
         let s = self.scanout(id)?;
         if (s.width, s.height) != (b.width, b.height) {
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
@@ -602,18 +657,34 @@ impl Display {
         let target = s.ring[index].texture.clone();
         if !copy.is_empty() {
             let cb = self.queue.commandBuffer().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-            let blit = cb.blitCommandEncoder().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
             let origin = MTLOrigin { x: copy.x0 as usize, y: copy.y0 as usize, z: 0 };
             let size =
                 MTLSize { width: (copy.x1 - copy.x0) as usize, height: (copy.y1 - copy.y0) as usize, depth: 1 };
-            // SAFETY: same size and format, checked above, and the region
-            // lies within both.
-            unsafe {
-                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                    &source, 0, 0, origin, size, &target, 0, 0, origin,
-                )
-            };
-            blit.endEncoding();
+            if let Some(convert) = convert {
+                let enc = cb.computeCommandEncoder().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+                enc.setComputePipelineState(&convert);
+                let at = [copy.x0, copy.y0];
+                // SAFETY: the kernel's two textures and its origin, which
+                // Metal copies before this returns.
+                unsafe {
+                    enc.setTexture_atIndex(Some(&source), 0);
+                    enc.setTexture_atIndex(Some(&target), 1);
+                    enc.setBytes_length_atIndex(NonNull::from(&at).cast(), size_of_val(&at), 0);
+                }
+                // The grid is the region, which lies within both textures.
+                enc.dispatchThreads_threadsPerThreadgroup(size, MTLSize { width: 16, height: 16, depth: 1 });
+                enc.endEncoding();
+            } else {
+                let blit = cb.blitCommandEncoder().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+                // SAFETY: same size and format, checked above, and the
+                // region lies within both.
+                unsafe {
+                    blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                        &source, 0, 0, origin, size, &target, 0, 0, origin,
+                    )
+                };
+                blit.endEncoding();
+            }
             cb.commit();
             // The guest may draw into its buffer again as soon as we return.
             cb.waitUntilCompleted();
