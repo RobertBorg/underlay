@@ -13,6 +13,9 @@ add_repo() {
     mkdir -p /var/lib/underlay/repo
     [ -e /var/lib/underlay/repo/underlay.db ] ||
         tar -czf /var/lib/underlay/repo/underlay.db -T /dev/null
+    # pacman warns on every run about a repository it has never synced.
+    [ -e /var/lib/pacman/sync/underlay.db ] ||
+        install -Dm644 /var/lib/underlay/repo/underlay.db /var/lib/pacman/sync/underlay.db
     grep -q '^\[underlay\]' /etc/pacman.conf && return
     awk 'BEGIN { done = 0 }
          /^\[/ && $0 != "[options]" && !done {
