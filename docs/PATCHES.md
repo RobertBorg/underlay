@@ -27,6 +27,8 @@ INPUT=1` against the virglrenderer below.
 | `0012-snd-play-through-Core-Audio-on-macOS` | virtio-snd had only a PipeWire backend, which does not build on macOS; a Core Audio backend plays each output stream through a default output unit, converting the guest's format and rate | not yet offered; macOS-only and self-contained, worth offering with 0013 |
 | `0013-snd-record-from-the-default-input-on-macOS` | Capture streams record from the Mac's default input through an audio queue made only while the guest records, so the microphone is not held while idle | with 0012 |
 | `0014-virtio-gpu-show-a-blob-cursor-as-the-spec-s-64x64` | A cursor resource that is a blob (what a compositor gets from GBM on virgl) has no width or height; the cursor queue takes it as the spec's 64×64 instead of sending the backend a 0×0 image | upstreamable |
+| `0015-virtio-gpu-answer-a-command-whose-fence-cannot-be-ma` | With only Venus, rutabaga refuses a fence on context 0. A fenced transfer of a dumb buffer (a cursor a compositor draws in software) was answered with that error, which the guest logs at every cursor change though it signals the fence all the same; it is answered with the command's own response | upstreamable |
+| `0016-rutabaga-keep-a-2D-resource-whole-when-a-transfer-of` | A 2D transfer that failed (no backing attached, out of bounds) returned without putting the resource's 2D info back, so every later transfer and read of it failed with "invalid 2D info" | upstreamable: a fix on its own |
 
 The launcher passes `VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL |
 VIRGLRENDERER_RENDER_SERVER | VIRGLRENDERER_THREAD_SYNC |

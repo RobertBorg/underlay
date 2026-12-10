@@ -1,0 +1,94 @@
+From 9503b87a4817d52e6f6047ab167cb062bdb9b4be Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Thu, 10 Dec 2026 17:37:57 +0100
+Subject: [PATCH] rutabaga: keep a 2D resource whole when a transfer of it
+ fails
+
+transfer_write and transfer_read take the resource's 2D info out and put
+it back at the end, but returned early on any failure in between: a
+transfer with no backing attached, or out of the resource's bounds. The
+info was then gone for good, and every later transfer or read of that
+resource failed with 'invalid 2D info'; a cursor on such a resource was
+never shown again. Put the info back on every path.
+---
+ src/rutabaga_gfx/src/rutabaga_2d.rs | 31 +++++++++++++++++------------
+ 1 file changed, 18 insertions(+), 13 deletions(-)
+
+diff --git a/src/rutabaga_gfx/src/rutabaga_2d.rs b/src/rutabaga_gfx/src/rutabaga_2d.rs
+index 417e679..9f9de2f 100644
+--- a/src/rutabaga_gfx/src/rutabaga_2d.rs
++++ b/src/rutabaga_gfx/src/rutabaga_2d.rs
+@@ -206,10 +206,12 @@ impl RutabagaComponent for Rutabaga2D {
+             .take()
+             .ok_or(RutabagaError::Invalid2DInfo)?;
+ 
+-        let iovecs = resource
+-            .backing_iovecs
+-            .take()
+-            .ok_or(RutabagaError::InvalidIovec)?;
++        // A transfer that fails must leave the resource as it was: without
++        // its 2D info every later transfer and read of it would fail too.
++        let Some(iovecs) = resource.backing_iovecs.take() else {
++            resource.info_2d = Some(info_2d);
++            return Err(RutabagaError::InvalidIovec);
++        };
+ 
+         // All offical virtio_gpu formats are 4 bytes per pixel.
+         let resource_bpp = 4;
+@@ -226,7 +228,7 @@ impl RutabagaComponent for Rutabaga2D {
+         let dst_stride = resource_bpp * info_2d.width;
+         let dst_offset = 0;
+ 
+-        transfer_2d(
++        let done = transfer_2d(
+             info_2d.width,
+             info_2d.height,
+             transfer.x,
+@@ -239,11 +241,11 @@ impl RutabagaComponent for Rutabaga2D {
+             src_stride,
+             src_offset,
+             &src_slices,
+-        )?;
++        );
+ 
+         resource.info_2d = Some(info_2d);
+         resource.backing_iovecs = Some(iovecs);
+-        Ok(())
++        done
+     }
+ 
+     fn transfer_read(
+@@ -264,11 +266,14 @@ impl RutabagaComponent for Rutabaga2D {
+         let src_offset = 0;
+         let dst_offset = 0;
+ 
+-        let dst_slice = buf.ok_or(RutabagaError::SpecViolation(
+-            "need a destination slice for transfer read",
+-        ))?;
++        let Some(dst_slice) = buf else {
++            resource.info_2d = Some(info_2d);
++            return Err(RutabagaError::SpecViolation(
++                "need a destination slice for transfer read",
++            ));
++        };
+ 
+-        transfer_2d(
++        let done = transfer_2d(
+             info_2d.width,
+             info_2d.height,
+             transfer.x,
+@@ -281,9 +286,9 @@ impl RutabagaComponent for Rutabaga2D {
+             src_stride,
+             src_offset,
+             &[info_2d.host_mem.as_mut_slice()],
+-        )?;
++        );
+ 
+         resource.info_2d = Some(info_2d);
+-        Ok(())
++        done
+     }
+ }
+-- 
+2.56.1
+
