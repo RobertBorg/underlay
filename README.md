@@ -13,7 +13,17 @@ backlight, a lid switch, fprintd), so whatever desktop you install needs
 nothing from this project but a D-Bus service for the notch and the
 host's Wi-Fi.
 
-Nothing here is usable yet.
+It boots to a login prompt in under a second and runs a Wayland desktop
+at the panel's 120 Hz on the Mac's GPU (Vulkan through Venus, GL through
+Zink), with the keyboard, the trackpad as a multitouch touchpad, sound,
+the microphone, the network, the battery, the clipboard and the Mac's
+time zone. Not there yet: Touch ID, the camera, hardware video decoding,
+and a signed release; see the documents for what each part does today.
+
+```sh
+vendor/build.sh && dist/dev-build.sh      # libraries, underlayd, the app
+dist/bundle.sh -i disk.img                # target/Underlay.app
+```
 
 | Document | What it holds |
 |---|---|
