@@ -71,6 +71,7 @@ final class App: NSObject, NSApplicationDelegate {
     lazy var power = PowerSource { [weak self] s in self?.control?.send(Proto.power(s)) }
     lazy var prefs = MacPrefs { [weak self] p in self?.control?.send(p) }
     let sleep = SleepWatch()
+    var synthetic: SyntheticTouch?
     var control: Control!
     let clipboard = Clipboard()
     /// The trackpad's surface, which the guest's touchpad is made to match.
@@ -129,12 +130,10 @@ final class App: NSObject, NSApplicationDelegate {
         display.start()
         boot()
         if trackpadSize != nil {
-            multitouch = Multitouch { [weak self] contacts in
-                DispatchQueue.main.async {
-                    guard let self, self.capture.on else { return }
-                    self.capture.trackpad?.updateRaw(contacts)
-                }
-            }
+            // Straight from the framework's thread: see TrackpadInput.
+            let trackpad = capture.trackpad
+            multitouch = Multitouch { contacts in trackpad?.updateRaw(contacts) }
+            synthetic = SyntheticTouch(trackpad: trackpad)
         }
 
         NSApp.setActivationPolicy(.regular)
@@ -208,9 +207,15 @@ final class App: NSObject, NSApplicationDelegate {
         self.usr2 = usr2
     }
 
+    private var traceToggled = Date.distantPast
+
     /// Starts a frame trace, or ends it and writes it (FrameTrace.swift).
     /// A sound marks each, as nothing on screen may change.
     func toggleTrace() {
+        // A held chord repeats; one press is one toggle.
+        let now = Date()
+        guard now.timeIntervalSince(traceToggled) > 1 else { return }
+        traceToggled = now
         display.trace.toggle(views: windows.mapValues { $0.view })
         NSSound(named: display.trace.isOn ? "Tink" : "Pop")?.play()
     }
@@ -420,6 +425,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// can note when it left.
     func sendInput(_ device: UInt8, _ events: [Proto.Event]) {
         control.send(Proto.input(device, events))
+        if device != Proto.keyboard { Stutter.input(at: uptimeNs()) }
         if display.trace.isOn { display.trace.input(device: device, sentNs: uptimeNs()) }
     }
 

@@ -25,13 +25,37 @@ final class Stutter {
         static let whys = ["unpaced", "timed", "reported", "deadline", "unshown"]
     }
 
+    /// When the newest pointer reports left for the guest, to tell a
+    /// frame that came late under a moving finger from a pause of the
+    /// finger's own.
+    private static let inputLock = NSLock()
+    private static var inputs: [UInt64] = []
+
+    /// Any thread: a touchpad or mouse report went to the guest.
+    static func input(at ns: UInt64) {
+        inputLock.lock()
+        inputs.append(ns)
+        if inputs.count > 256 { inputs.removeFirst(128) }
+        inputLock.unlock()
+    }
+
+    private static func inputs(from: UInt64, to: UInt64) -> Int {
+        inputLock.lock(); defer { inputLock.unlock() }
+        return inputs.reduce(0) { $0 + ($1 >= from && $1 <= to ? 1 : 0) }
+    }
+
     /// The frames up to the late one, each with its times in ms after the
     /// vsync that showed the frame before the gap: when the guest was let
     /// go for it (and why), when its flush reached underlayd, when the app
     /// got it and gave it to the layer.
     static func account(_ history: [(seq: UInt64, times: Times)], shown seq: UInt64, before: UInt64) -> String {
         func ms(_ t: UInt64) -> String { String(format: "%.1f", (Double(t) - Double(before)) / 1e6) }
-        return history.filter { $0.seq <= seq }.suffix(5).map { f in
+        let frames = history.filter { $0.seq <= seq }.suffix(5)
+        // Reports sent while the late frame was awaited: many mean the
+        // finger moved all along and the frame is late; none, that the
+        // picture had no reason to change.
+        let moved = frames.last.map { inputs(from: $0.times.released > 0 ? $0.times.released : before, to: $0.times.flush) } ?? 0
+        return "\(moved) pointer reports meanwhile; " + frames.map { f in
             let t = f.times
             let go = t.released > 0 ? "go \(ms(t.released)) \(Times.whys[Int(min(t.why, 4))]) " : ""
             return "#\(f.seq) \(go)flush \(ms(t.flush)) got \(ms(t.received)) set \(ms(t.applied))"

@@ -31,6 +31,24 @@ final class Multitouch {
     /// MTTouchState: the finger made contact, or is touching.
     private static let touching: ClosedRange<Int32> = 3...4
 
+    /// With UNDERLAY_INPUT_LOG=1, the trackpad's frame rate: every 500
+    /// frames, the intervals between them (those under 50 ms).
+    private static let logRate = ProcessInfo.processInfo.environment["UNDERLAY_INPUT_LOG"] == "1"
+    private static var lastFrame = 0.0
+    private static var intervals: [Double] = []
+
+    private static func rate(_ timestamp: Double) {
+        guard logRate else { return }
+        let d = (timestamp - lastFrame) * 1000
+        lastFrame = timestamp
+        if d > 0 && d < 50 { intervals.append(d) }
+        guard intervals.count >= 500 else { return }
+        let sorted = intervals.sorted()
+        intervals = []
+        NSLog("Underlay: trackpad frames every %.2f ms (5%% %.2f, 95%% %.2f, longest %.2f)",
+              sorted[250], sorted[25], sorted[475], sorted[499])
+    }
+
     private typealias Callback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
 
     private let device: UnsafeMutableRawPointer
@@ -56,7 +74,8 @@ final class Multitouch {
         // The list holds the device; keep it alive with the reader.
         _ = Unmanaged.passRetained(list as CFArray)
         Multitouch.onFrame = onFrame
-        unsafeBitCast(register, to: Register.self)(device, { _, touches, count, _, _ in
+        unsafeBitCast(register, to: Register.self)(device, { _, touches, count, timestamp, _ in
+            Multitouch.rate(timestamp)
             var contacts: [Contact] = []
             if let touches {
                 for i in 0..<Int(max(count, 0)) {

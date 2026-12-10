@@ -42,6 +42,13 @@ final class TrackpadInput {
     private var single: (x: Int32, y: Int32)?
     private var pressed = false
     private var lifted = Date.distantPast
+    /// Raw contacts come on MultitouchSupport's thread and go to the guest
+    /// from it, not through the main thread, whose work (a frame's
+    /// transaction, a display link) would hold them up unevenly; the lock
+    /// is for the main thread's part: the button, giving the trackpad up.
+    private let lock = NSRecursiveLock()
+    /// The guest has the trackpad; raw contacts are dropped otherwise.
+    private var enabled = false
 
     init(size: (width: Int, height: Int), send: @escaping ([Proto.Event]) -> Void) {
         self.size = (Int32(size.width), Int32(size.height))
@@ -49,11 +56,22 @@ final class TrackpadInput {
     }
 
     /// Fingers are on the trackpad now.
-    var active: Bool { count > 0 }
+    var active: Bool { lock.lock(); defer { lock.unlock() }; return count > 0 }
+
+    /// Main thread: the guest gets the trackpad, or loses it and every
+    /// finger and the button lift.
+    func enable(_ on: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        enabled = on
+        if !on { releaseAll() }
+    }
 
     /// The last finger left within `seconds`: mouse events macOS makes of
     /// the trackpad (taps, momentum scrolling) can still be coming.
-    func lifted(within seconds: TimeInterval) -> Bool { Date().timeIntervalSince(lifted) < seconds }
+    func lifted(within seconds: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return Date().timeIntervalSince(lifted) < seconds
+    }
 
     /// A finger's size when the source gives none (AppKit's touches): what
     /// libinput takes for a finger, never a palm.
@@ -65,6 +83,7 @@ final class TrackpadInput {
 
     /// Takes AppKit's touches on the trackpad now, unless raw contacts come.
     func update(_ touches: Set<NSTouch>) {
+        lock.lock(); defer { lock.unlock() }
         guard !raw else { return }
         update(touches.map {
             Contact(id: AnyHashable($0.identity as! NSObject), x: $0.normalizedPosition.x, y: $0.normalizedPosition.y,
@@ -72,10 +91,27 @@ final class TrackpadInput {
         })
     }
 
-    /// Takes MultitouchSupport's contacts on the trackpad now.
+    /// Takes MultitouchSupport's contacts on the trackpad now; any thread.
     func updateRaw(_ contacts: [Contact]) {
+        lock.lock(); defer { lock.unlock() }
+        guard enabled else { return }
         if !raw { NSLog("Underlay: trackpad contacts from MultitouchSupport") }
         raw = true
+        if !contacts.isEmpty { lastReal = Date() }
+        if synthetic { synthetic = false; update([]) }
+        update(contacts)
+    }
+
+    private var lastReal = Date.distantPast
+    private var synthetic = false
+
+    /// Synthetic contacts (Synthetic.swift): as raw ones, whoever has the
+    /// pointer, and only while no real finger is on the trackpad.
+    func updateSynthetic(_ contacts: [Contact]) {
+        lock.lock(); defer { lock.unlock() }
+        // Real fingers win: none of these while, or just after, they touch.
+        guard Date().timeIntervalSince(lastReal) > 3 else { return }
+        synthetic = !contacts.isEmpty
         update(contacts)
     }
 
@@ -179,6 +215,7 @@ final class TrackpadInput {
 
     /// The trackpad's pressure stage: 1 is a click, 2 a force click, 0 up.
     func pressure(stage: Int) {
+        lock.lock(); defer { lock.unlock() }
         let down = stage >= 1
         guard down != pressed else { return }
         pressed = down
@@ -187,6 +224,7 @@ final class TrackpadInput {
 
     /// Lifts every finger and the button: the guest is losing the trackpad.
     func releaseAll() {
+        lock.lock(); defer { lock.unlock() }
         pressure(stage: 0)
         update([Contact]())
     }
@@ -316,6 +354,7 @@ final class PointerCapture {
     func begin(park: CGPoint) {
         guard !on else { return }
         on = true
+        trackpad?.enable(true)
         CGWarpMouseCursorPosition(park)
         CGAssociateMouseAndMouseCursorPosition(0)
         if !hidden { NSCursor.hide(); hidden = true }
@@ -326,7 +365,7 @@ final class PointerCapture {
     func end(at point: CGPoint?) {
         guard on else { return }
         on = false
-        trackpad?.releaseAll()
+        trackpad?.enable(false)
         mouse.releaseAll()
         if let point { CGWarpMouseCursorPosition(point) }
         CGAssociateMouseAndMouseCursorPosition(1)

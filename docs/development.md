@@ -133,7 +133,11 @@ frames, in milliseconds after the vsync before the gap: when the guest
 was let go to draw each (`go`, and whether on the vsync timeline or on
 the app's report), when its flush reached `underlayd` (`flush`), when the
 app got it (`got`) and gave it to the layer (`set`). A long `go` to
-`flush` is the guest's time; `flush` to `got` is `underlayd`'s copy. With the Accessibility permission (asked once,
+`flush` is the guest's time, which includes the host running the guest's
+GPU commands (a shader compile above all); `flush` to `got` is
+`underlayd`'s copy. The line also counts the pointer reports sent while
+the late frame was awaited: with none the picture may simply have had no
+reason to change (a finger at rest counts as a hitch). With the Accessibility permission (asked once,
 on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
 Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
 An ad hoc signed build is a new app to macOS each time, so the permission
@@ -149,7 +153,10 @@ relative "Underlay Mouse". The Mac's cursor stays still and hidden, and
 the app draws the guest's cursor where the guest puts it; leaving the app
 gives the pointer back to macOS where the guest's cursor was. macOS's own
 trackpad gestures (between Spaces, Mission Control) still work.
-`UNDERLAY_INPUT_LOG=1` logs where pointer events go. In a window
+`UNDERLAY_INPUT_LOG=1` logs where pointer events go and the trackpad's
+frame rate. `UNDERLAY_SYNTH=FIFO` takes two-finger strokes from a FIFO
+(`scroll SECONDS RATE_HZ SPEED_MM_S [JITTER_MS]` a line), to measure
+scrolling without a hand; real fingers silence it for three seconds. In a window
 (`--windowed`, for development) the pointer stays the Mac's, as an
 absolute pointer per display.
 
