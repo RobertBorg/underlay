@@ -36,6 +36,7 @@ cat > "$c/Info.plist" <<EOF
     <key>CFBundleIdentifier</key><string>io.github.seg6.underlay</string>
     <key>CFBundleName</key><string>Underlay</string>
     <key>CFBundleExecutable</key><string>Underlay</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version:-0.0.0}</string>
     <key>CFBundleVersion</key><string>${version:-0.0.0}</string>
@@ -46,6 +47,13 @@ cat > "$c/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+
+# The icon, and the logo by itself for the menu bar.
+iconset=$(mktemp -d)/AppIcon.iconset
+swift "$root/dist/icon/icon.swift" "$root/dist/icon/archlinux-logo.svg" "$iconset"
+iconutil -c icns "$iconset" -o "$c/Resources/AppIcon.icns"
+rm -rf "$(dirname "$iconset")"
+cp "$root/dist/icon/archlinux-logo.svg" "$c/Resources/logo.svg"
 
 # Libraries: the vendored ones and, transitively, whatever they load from
 # outside the system, each referred to as @rpath/<name>.
@@ -138,9 +146,15 @@ if [ -n "$shaders" ]; then
     echo "$(ls "$c/Resources/shaders" | wc -l | tr -d ' ') shaders to compile at start"
 fi
 
+# Signed ad hoc unless SIGN_IDENTITY names a certificate (its SHA-1, or its
+# name), in SIGN_KEYCHAIN if that is set. macOS keeps an app's permissions
+# (Accessibility, the microphone) by its signature: an ad hoc build is a
+# new app to it each time, one signed with the same certificate is not.
+sign=(-s "${SIGN_IDENTITY:--}" -f)
+[ -n "${SIGN_KEYCHAIN:-}" ] && sign+=(--keychain "$SIGN_KEYCHAIN")
 for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy"; do
-    codesign -s - -f "$f" 2>/dev/null
+    codesign "${sign[@]}" "$f" 2>/dev/null
 done
-codesign -s - -f --entitlements "$root/dist/underlayd.entitlements" "$c/Helpers/underlayd"
-codesign -s - -f "$app"
+codesign "${sign[@]}" --entitlements "$root/dist/underlayd.entitlements" "$c/Helpers/underlayd"
+codesign "${sign[@]}" "$app"
 echo "built $app"
