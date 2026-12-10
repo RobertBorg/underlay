@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Compiles at once; Metal's compiler service runs them side by side.
-const WORKERS: usize = 4;
+const WORKERS: usize = 8;
 /// A compile this long was not in Metal's cache.
 const COLD: Duration = Duration::from_millis(4);
 
@@ -36,8 +36,16 @@ static COMPILES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 /// Has KosmicKrisp count into `COMPILES`. Call while single-threaded,
 /// before the guest's GPU starts.
 pub fn count() {
-    // SAFETY: no other threads yet; Mesa reads it at its first pipeline.
-    unsafe { std::env::set_var("MESA_KK_COMPILE_STATS", format!("{:x}", COMPILES.as_ptr() as usize)) };
+    // SAFETY: no other threads yet; Mesa reads these at its first pipeline.
+    unsafe {
+        std::env::set_var("MESA_KK_COMPILE_STATS", format!("{:x}", COMPILES.as_ptr() as usize));
+        // A page new to the guest brings its pipelines in a burst, and the
+        // draw that waits for the last of them waits for all the pool has
+        // not reached: as many at once as the driver allows.
+        if std::env::var_os("MESA_KK_COMPILE_THREADS").is_none() {
+            std::env::set_var("MESA_KK_COMPILE_THREADS", "8");
+        }
+    }
 }
 
 /// Tells the app of the counts whenever they changed, four times a second
