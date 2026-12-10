@@ -7,6 +7,7 @@
 //   settings | linux | mac | suspend | restart | stop | keys
 //   blink [fix]             the guest's windows away for three seconds
 //   shot FILE               a picture of the main screen (screencapture)
+//   snap DIR                each screen's newest frame and the guest's cursor, as PNGs
 //
 // UNDERLAY_ACCOUNT="NAME PASSWORD [DESKTOP]" beside it is the first run's
 // answer without its window: the account a new disk's first boot makes.
@@ -52,6 +53,7 @@ final class Remote {
                 if w.count > 1 { app.pacers.forEach { slot, p in app.windows[slot].map { p.attach(to: $0.view) } } }
             }
         case "keys": app.escape == nil ? app.showEscape() : app.hideEscape()
+        case "snap" where w.count == 2: app.display.snapshot(to: URL(fileURLWithPath: w[1]))
         case "shot" where w.count == 2:
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")

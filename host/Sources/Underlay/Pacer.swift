@@ -16,6 +16,7 @@ final class Pacer: NSObject {
     /// The two newest frames, newest last.
     private var applied: [Applied] = []
     private var reported: UInt64 = 0
+    private var generation: UInt32 = 0
     /// The newest frames' ways here, shown or not, for a hitch's account.
     private var history: [(seq: UInt64, times: Stutter.Times)] = []
     private var running = false
@@ -54,6 +55,15 @@ final class Pacer: NSObject {
     /// (CLOCK_UPTIME_RAW ns).
     func applied(generation: UInt32, index: UInt32, seq: UInt64, times: Stutter.Times) {
         lock.lock()
+        // A new generation of surfaces numbers its frames from one again:
+        // against the old count none of them would ever be reported, and
+        // every flush would wait out underlayd's deadline.
+        if generation != self.generation {
+            self.generation = generation
+            reported = 0
+            applied.removeAll()
+            history.removeAll()
+        }
         applied.append(Applied(generation: generation, index: index, seq: seq, at: times.applied, times: times))
         if applied.count > 2 { applied.removeFirst() }
         history.append((seq, times))

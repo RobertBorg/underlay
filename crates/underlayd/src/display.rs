@@ -551,12 +551,13 @@ impl Display {
             Some(c) => {
                 let len = c.width as usize * c.height as usize * 4;
                 // SAFETY: libkrun passes `height` rows of `width` 4-byte pixels.
-                let mut pixels = unsafe { std::slice::from_raw_parts(c.pixels, len) }.to_vec();
+                let pixels = unsafe { std::slice::from_raw_parts(c.pixels, len) }.to_vec();
                 match c.format {
-                    krun::DISPLAY_FORMAT_B8G8R8A8_UNORM => {}
-                    krun::DISPLAY_FORMAT_B8G8R8X8_UNORM => {
-                        pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 0xff)
-                    }
+                    // The guest's cursor plane takes only ARGB, but a dumb
+                    // buffer under it is a resource created as XRGB: its
+                    // fourth byte is alpha all the same. Made opaque, the
+                    // cursor sits on a black square.
+                    krun::DISPLAY_FORMAT_B8G8R8A8_UNORM | krun::DISPLAY_FORMAT_B8G8R8X8_UNORM => {}
                     f => {
                         log::warn!("cursor in format {f} is not shown");
                         return Err(krun::DISPLAY_ERR_INVALID_PARAM);

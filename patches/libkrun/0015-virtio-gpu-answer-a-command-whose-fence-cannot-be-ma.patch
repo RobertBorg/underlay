@@ -1,0 +1,58 @@
+From 46731fe0c277119bb9b7d23594751f421770bee1 Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Thu, 10 Dec 2026 17:11:02 +0100
+Subject: [PATCH] virtio/gpu: answer a command whose fence cannot be made with
+ its own response
+
+With only Venus, rutabaga has no timeline for a fence on context 0 and
+refuses to create one. A flush is already answered at once; a transfer
+of a dumb buffer (the cursor plane's, when the compositor draws its
+cursor in software) was answered with the fence's error instead. The
+guest's driver signals the fence either way, but logs an error for each,
+several per cursor change. The command itself is done when it returns,
+so answer with its own response.
+---
+ src/devices/src/virtio/gpu/worker.rs | 20 ++++++++++----------
+ 1 file changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index dadda51..18039c0 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -507,7 +507,7 @@ impl Worker {
+                     Err(e) => debug!("descriptor decode error: {e:?}"),
+                 }
+ 
+-                let mut gpu_response = match resp {
++                let gpu_response = match resp {
+                     Ok(gpu_response) => gpu_response,
+                     Err(gpu_response) => {
+                         debug!("{gpu_cmd:?} -> {gpu_response:?}");
+@@ -544,15 +544,15 @@ impl Worker {
+                                     ctx_id,
+                                     ring_idx,
+                                 };
+-                                gpu_response = match virtio_gpu.create_fence(fence) {
+-                                    Ok(_) => gpu_response,
+-                                    Err(fence_resp) => {
+-                                        // Nothing will signal it; answer with the error now.
+-                                        warn!("create_fence {fence_id} -> {fence_resp:?}");
+-                                        answer_now = true;
+-                                        fence_resp
+-                                    }
+-                                };
++                                if let Err(fence_resp) = virtio_gpu.create_fence(fence) {
++                                    // Nothing will signal it, and the command is done
++                                    // on the host already (a transfer of a cursor's
++                                    // dumb buffer, with only Venus): answer now, with
++                                    // the command's own response. An error here would
++                                    // fill the guest's log at every cursor change.
++                                    debug!("create_fence {fence_id} -> {fence_resp:?}");
++                                    answer_now = true;
++                                }
+                             }
+                         }
+                     }
+-- 
+2.56.1
+
