@@ -147,7 +147,9 @@ fn serve(mut conn: File) -> Result<()> {
     let account = account(&start.user)?;
     let unit = format!("underlay-exec-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
     let mut run = Command::new("systemd-run");
-    run.args(["--quiet", "--collect", "--wait", "--service-type=exec"])
+    // The words are the person's, as typed: systemd would otherwise put its
+    // own environment in place of every ${NAME} in them.
+    run.args(["--quiet", "--collect", "--wait", "--service-type=exec", "--expand-environment=no"])
         .arg(format!("--unit={unit}"))
         .arg(format!("--uid={}", account.name));
     // The account's session, where it has one: its bus, and its desktop for
