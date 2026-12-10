@@ -46,12 +46,15 @@ kill -0 $gv 2>/dev/null || { cat "$work/gvproxy.log" >&2; exit 1; }
 
 mkfile -n "$size" "$out"
 console=${log:-$work/console.log}
+# An earlier build's log would say "done" for this one.
+rm -f "$console"
 "$underlayd" --kernel "$kernel" --initrd "$initrd" \
     --cmdline "console=hvc0 ${CMDLINE_EXTRA:-quiet}" --disk "$out" \
     --net "$work/net.sock" --share "image=$work/share" \
     --console "$console" --cpus "${CPUS:-4}" --memory "${MEM:-4096}" > "$work/underlayd.log" 2>&1 || true
-if ! grep -q "underlay-image: done" "$console"; then
-    grep "underlay-image" "$console" | tail -5 >&2
+if ! grep -q "underlay-image: done" "$console" 2>/dev/null; then
+    grep "underlay-image" "$console" 2>/dev/null | tail -5 >&2
+    tail -5 "$work/underlayd.log" >&2
     echo "build failed; console in $console" >&2
     rm -f "$out"
     exit 1

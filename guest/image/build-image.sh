@@ -103,10 +103,14 @@ if chr pacman -Qq linux-aarch64 >/dev/null 2>&1; then
     chr pacman -Rdd --noconfirm --noscriptlet linux-aarch64 >/dev/null 2>&1
     rm -rf "/mnt${kmods:?}"
 fi
+# Firmware for hardware a virtual machine never has: over a gigabyte, and
+# most of what the image would weigh. `pacman -S linux-firmware` brings it
+# back for whoever passes a device through.
+fw=$(chr pacman -Qq | grep '^linux-firmware' || true)
+[ -n "$fw" ] && chr pacman -Rdd --noconfirm $fw >/dev/null
 chr pacman -Syu --noconfirm
 chr sh -c 'pacman -U --noconfirm /share/pkgs/*.pkg.tar.*'
 [ -n "$EXTRA_PACKAGES" ] && chr pacman -S --noconfirm --needed $EXTRA_PACKAGES
-chr pacman -Scc --noconfirm >/dev/null
 # pacman-key leaves a gpg-agent running, which would keep /mnt busy.
 chr gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null || true
 
@@ -189,6 +193,9 @@ rm -f /mnt/etc/resolv.conf
 
 umount /mnt/share
 rmdir /mnt/share
+# pacman's downloads; `pacman -Scc --noconfirm` answers its own question
+# with no and keeps them.
+rm -rf /mnt/var/cache/pacman/pkg/*
 # Hand freed blocks (the tarball, pacman's downloads) back to the host, so
 # the disk file holds only what the system uses and packs small.
 fstrim /mnt/boot >/dev/null 2>&1 || true
