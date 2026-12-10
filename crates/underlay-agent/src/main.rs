@@ -23,6 +23,8 @@ mod power;
 #[cfg(target_os = "linux")]
 mod prefs;
 #[cfg(target_os = "linux")]
+mod scroll;
+#[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod suspend;
@@ -33,6 +35,8 @@ fn main() {
     #[cfg(target_os = "linux")]
     match std::env::args().nth(1).as_deref() {
         Some("clipboard") => clipboard::main(),
+        // One session's scrolling direction, as that session's user.
+        Some("scroll") => scroll::main(),
         // In place of the sleep systemd-suspend.service would do.
         Some("suspend") => suspend::main(),
         _ => linux::main(),

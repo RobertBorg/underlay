@@ -5,6 +5,17 @@ set_font() {
     fi
 }
 
+# Arch Linux ARM ships with LANG=C and no locale generated: not UTF-8, so
+# Qt warns at every start and falls back, and terminals garble what is not
+# ASCII. A UTF-8 locale in its place, unless one was chosen already.
+set_locale() {
+    grep -qsE '^LANG=(C|POSIX)?$' /etc/locale.conf || [ ! -s /etc/locale.conf ] || return 0
+    sed -i 's/^#\(en_US\.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+    grep -q '^en_US\.UTF-8 UTF-8' /etc/locale.gen || echo 'en_US.UTF-8 UTF-8' >> /etc/locale.gen
+    locale-gen >/dev/null 2>&1 || return 0
+    echo 'LANG=en_US.UTF-8' > /etc/locale.conf
+}
+
 # Underlay's own packages come with the app (sync-repo), from a repository
 # listed before the distribution's. pacman.conf belongs to pacman and to the
 # user, so the section is added once rather than shipped.
@@ -30,6 +41,13 @@ add_repo() {
         mv /etc/pacman.conf.underlay /etc/pacman.conf
 }
 
+# The disk is a sparse file on the Mac, and blocks the guest frees go back
+# to the Mac only when the guest says so: without a trim the file only
+# ever grows towards its full size. Weekly, as on any SSD.
+trim() {
+    systemctl enable fstrim.timer >/dev/null 2>&1 || true
+}
+
 # var-lib-machines.mount (machinectl's image store in /var/lib/machines.raw)
 # is pulled in by remote-fs.target on every boot and, being a mount unit,
 # waits out systemd's mount rate limit before finding it has nothing to
@@ -37,12 +55,16 @@ add_repo() {
 # use machinectl's raw images.
 post_install() {
     set_font
+    set_locale
     add_repo
     systemctl enable underlay-firstboot.service underlay-esp.service underlay-repo.service underlay-shares.service >/dev/null 2>&1 || true
     systemctl mask var-lib-machines.mount >/dev/null 2>&1 || true
+    trim
 }
 
 post_upgrade() {
+    set_locale
     add_repo
+    trim
     systemctl enable underlay-esp.service underlay-repo.service underlay-shares.service >/dev/null 2>&1 || true
 }

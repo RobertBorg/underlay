@@ -6,3 +6,13 @@ click-method='fingers'
 
 [org/gnome/mutter]
 experimental-features=['scale-monitor-framebuffer']
+
+# When the screen blanks and the machine sleeps is the Mac's to decide: a
+# timer here would count time spent in macOS as idle, and lock.
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+idle-dim=false

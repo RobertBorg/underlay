@@ -1,0 +1,7 @@
+# Underlay's starting point: no lock after a while without input, which
+# would lock Linux for the time spent in macOS; the Mac's own lock covers
+# the machine. It still locks when the Mac sleeps. Yours to change (System
+# Settings, Screen Locking).
+[Daemon]
+Autolock=false
+LockOnResume=true

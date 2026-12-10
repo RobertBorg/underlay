@@ -1,0 +1,24 @@
+# Underlay's starting point: when the screen dims, turns off and the
+# machine sleeps is the Mac's to decide (System Settings there), since the
+# screen and the sleep are the Mac's. A timer here would count time spent
+# in macOS as idle. Yours to change (System Settings, Power Management).
+[AC][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+
+[AC][SuspendAndShutdown]
+AutoSuspendAction=0
+
+[Battery][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+
+[Battery][SuspendAndShutdown]
+AutoSuspendAction=0
+
+[LowBattery][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+
+[LowBattery][SuspendAndShutdown]
+AutoSuspendAction=0

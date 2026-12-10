@@ -4,7 +4,8 @@
 #   setup-desktop hyprland|plasma|gnome USER
 #
 # Installs what a laptop is expected to have whatever the desktop (a sound
-# server, NetworkManager, fonts, a browser), the desktop itself with a
+# server and rtkit, which gives its threads their priority, NetworkManager,
+# fonts, a browser), the desktop itself with a
 # small set of companions, and a starting configuration for USER where the
 # desktop's own defaults do not fit this machine. Then the first console's
 # login starts the desktop (/etc/profile.d/underlay-session.sh), or for
@@ -20,7 +21,7 @@ share=/usr/share/underlay/desktop
 home=$(getent passwd "$user" | cut -d: -f6)
 [[ -n $home ]] || { echo "setup-desktop: no user $user" >&2; exit 2; }
 
-common=(pipewire pipewire-pulse pipewire-alsa wireplumber networkmanager
+common=(pipewire pipewire-pulse pipewire-alsa wireplumber rtkit networkmanager
         noto-fonts noto-fonts-emoji ttf-jetbrains-mono xdg-user-dirs chromium)
 case $desktop in
     hyprland)
@@ -96,7 +97,9 @@ case $desktop in
         give hyprland/mako .config/mako/config ;;
     plasma)
         give plasma/kcminputrc .config/kcminputrc
-        give plasma/kwinrc .config/kwinrc ;;
+        give plasma/kwinrc .config/kwinrc
+        give plasma/powerdevilrc .config/powerdevilrc
+        give plasma/kscreenlockerrc .config/kscreenlockerrc ;;
     gnome)
         install -Dm644 "$share/gnome/00-underlay" /etc/dconf/db/local.d/00-underlay
         install -Dm644 /dev/stdin /etc/dconf/profile/user <<<$'user-db:user\nsystem-db:local'

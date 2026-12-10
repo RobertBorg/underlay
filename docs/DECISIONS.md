@@ -482,3 +482,41 @@ on the first console, with no display manager: the account is already
 logged in there, and one less service stands between the boot and the
 desktop. GNOME gets GDM, because its shell will not start in a session
 that logind does not count as graphical.
+
+## 17. Idle is the Mac's to time
+
+*2026-12-10*
+
+A desktop times idleness by the input it sees, and the guest sees none
+while its user works in macOS. Plasma's defaults then lock the session
+after five minutes and suspend after fifteen, and a suspend in the guest
+puts the Mac to sleep (decision 15): the Mac went to sleep under the
+hands of someone using it, for having left Linux in the background.
+
+Two changes. A suspend the guest starts by itself sleeps the Mac only
+while the guest has the screen and the keyboard; otherwise the Mac is in
+use, the suspend is ended at once, and the guest carries on. And the
+starting configurations of Plasma and GNOME (decision 16) turn their own
+idle timers off: no dimming, no turning the screen off, no lock and no
+suspend after a while without input. The screen and the sleep are the
+Mac's, and so is the time after which they go; its lock is the machine's
+lock. What stays is what a laptop does when the lid closes: the Mac
+sleeps, the guest goes through logind's suspend, and its locker locks.
+
+The other way round, a film in the guest is no input to the Mac, and
+what holds a Linux desktop's idle timer back (a player, a browser) never
+reaches the Mac's. The app goes by the picture: while the guest is in
+front and has drawn twenty frames a second or more for half a minute,
+the Mac's screen is kept on, and given back to the Mac's timer ten
+seconds after the guest comes to rest. An animation that never ends
+keeps the screen on like a film would; that is the cost of not reaching
+into each desktop for its inhibitors.
+
+Whoever wants the guest's own timers back sets them in the desktop's
+settings; the first change keeps them from reaching the Mac when it is
+in use.
+
+The Mac's scrolling direction, followed in Hyprland and sway through
+their sockets, is followed in KWin and GNOME as well: the agent runs
+itself as the session's user to reach the session bus, where KWin has a
+property per input device and GNOME its settings.

@@ -274,10 +274,18 @@ only in a session logind counts as graphical. A
 set-up the network interrupts leaves the account and the console, and
 says how to run it again; run by hand it adds a second desktop.
 
+The image's locale is `en_US.UTF-8`, set by underlay-guest where the
+stock `LANG=C` was still in place. Plasma and GNOME start with their idle
+timers off (no dimming, lock or suspend after a while without input):
+time spent in macOS would count as idle (decision 17). The set-up
+installs rtkit, so PipeWire's threads run at realtime priority.
+
 The agent follows the Mac's time zone and natural scrolling
 (`prefs.rs`): the zone through systemd-timedated, scrolling in Hyprland
 (checked every two seconds, so a config reload does not undo it) and
-sway. `defaults write <bundle id> followTimeZone -bool NO` and
+sway through their sockets, in KWin and GNOME through the session bus
+(`underlay-agent scroll`, run as the session's user, once per login).
+`defaults write <bundle id> followTimeZone -bool NO` and
 `followScrolling -bool NO` leave each to the guest.
 
 ## Updating the guest's packages

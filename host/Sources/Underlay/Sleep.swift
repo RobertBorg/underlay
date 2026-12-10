@@ -18,6 +18,10 @@ final class SleepWatch {
     var onWillSleep: () -> Void = {}
     /// Ends a suspend that got no sleep: the guest is told the Mac woke.
     var onNoSleep: () -> Void = {}
+    /// Whether the guest has the screen and the keyboard. A suspend of its
+    /// own while it has not is an idle timer that saw no input because the
+    /// input was the Mac's: the Mac is in use, and must not sleep for it.
+    var guestInFront: () -> Bool = { true }
 
     private var root: io_connect_t = 0
     private var notifier: io_object_t = 0
@@ -90,6 +94,11 @@ final class SleepWatch {
         }
         if manual {
             NSLog("Underlay: the guest is suspended; the Mac stays awake")
+            return
+        }
+        guard guestInFront() else {
+            NSLog("Underlay: the guest suspended while the Mac was in use; the Mac stays awake")
+            onNoSleep()
             return
         }
         // By itself. Not more than twice a minute, whatever the guest does.

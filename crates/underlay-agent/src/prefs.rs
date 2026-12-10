@@ -8,24 +8,37 @@
 //! at the compositors running and sets theirs to the Mac's, trackpads and
 //! mice alike: Hyprland through its socket (checked each time, so a
 //! configuration reload does not undo it), sway through its IPC once per
-//! instance. Others keep their own setting.
+//! instance, KWin and GNOME through the session bus, as the session's user
+//! (`underlay-agent scroll`), once per session bus. Others keep their own
+//! setting.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use underlay_proto::Prefs;
 
 const SCAN: Duration = Duration::from_secs(2);
 const ZONEINFO: &str = "/usr/share/zoneinfo";
+/// Between tries at a session bus with no desktop we know, which may yet
+/// start one.
+const ASK_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Inner {
     prefs: Option<Prefs>,
     /// sway sockets already told, with what.
     sway: HashMap<PathBuf, bool>,
+    /// Session buses already told, with what, by the socket's inode (a new
+    /// login makes a new one); or when one with no desktop we know was
+    /// last asked.
+    buses: HashMap<PathBuf, (u64, bool)>,
+    asked: HashMap<PathBuf, Instant>,
 }
 
 #[derive(Clone, Default)]
@@ -64,6 +77,18 @@ impl Follow {
         for sock in sway {
             if inner.sway.get(&sock) != Some(&natural) && sway_scroll(&sock, natural) {
                 inner.sway.insert(sock, natural);
+            }
+        }
+        for (bus, uid, inode) in session_buses() {
+            if inner.buses.get(&bus) == Some(&(inode, natural))
+                || inner.asked.get(&bus).is_some_and(|t| t.elapsed() < ASK_AGAIN)
+            {
+                continue;
+            }
+            if bus_scroll(&bus, uid, natural) {
+                inner.buses.insert(bus, (inode, natural));
+            } else {
+                inner.asked.insert(bus, Instant::now());
             }
         }
     }
@@ -114,6 +139,47 @@ fn sway_sockets() -> Vec<PathBuf> {
         .flat_map(read_dir)
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("sway-ipc.")))
         .collect()
+}
+
+/// Each user's session bus, `/run/user/UID/bus`, with the user and the
+/// socket's inode.
+fn session_buses() -> Vec<(PathBuf, u32, u64)> {
+    read_dir("/run/user")
+        .into_iter()
+        .filter_map(|dir| {
+            let uid = dir.file_name()?.to_str()?.parse().ok()?;
+            let bus = dir.join("bus");
+            let inode = std::fs::metadata(&bus).ok()?.ino();
+            Some((bus, uid, inode))
+        })
+        .collect()
+}
+
+/// KWin and GNOME, told as the session's user; false when the session has
+/// neither (yet), or could not be asked.
+fn bus_scroll(bus: &Path, uid: u32, natural: bool) -> bool {
+    let Some(runtime) = bus.parent() else { return false };
+    // SAFETY: getpwuid returns a pointer into static storage or null; only
+    // the gid is read from it, before any other call could reuse it.
+    let gid = unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() { uid } else { (*pw).pw_gid }
+    };
+    // A session that does not answer must not hold up the rest.
+    let status = Command::new("timeout")
+        .args(["5", "/usr/lib/underlay/underlay-agent", "scroll", if natural { "true" } else { "false" }])
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", bus.display()))
+        .uid(uid)
+        .gid(gid)
+        .status();
+    let told = status.is_ok_and(|s| s.success());
+    if told {
+        eprintln!("natural scrolling {natural} in the desktop at {}", bus.display());
+    }
+    told
 }
 
 fn read_dir(dir: impl AsRef<Path>) -> Vec<PathBuf> {

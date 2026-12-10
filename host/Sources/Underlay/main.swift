@@ -93,6 +93,9 @@ final class App: NSObject, NSApplicationDelegate {
     var display: DisplayChannel!
     var frames = 0
     let framesLock = NSLock()
+    lazy var awake = Awake(
+        frames: { [unowned self] in framesLock.lock(); defer { framesLock.unlock() }; return frames },
+        inFront: { [weak self] in NSApp.isActive && self?.away == false })
     /// The app's own interface (Interface.swift).
     var statusItem: NSStatusItem?
     var remote: Remote?
@@ -200,9 +203,11 @@ final class App: NSObject, NSApplicationDelegate {
         }
         sleep.onWillSleep = { [weak self] in self?.control.send(Proto.sleep()) }
         sleep.onNoSleep = { [weak self] in self?.control.send(Proto.wake()) }
+        sleep.guestInFront = { [weak self] in NSApp.isActive && self?.away == false }
         sleep.start()
         power.start()
         prefs.start()
+        awake.start()
         if KeyTap.allowed() {
             startKeyTap()
         } else {
