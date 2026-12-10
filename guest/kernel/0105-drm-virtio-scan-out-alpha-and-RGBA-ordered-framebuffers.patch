@@ -13,10 +13,15 @@ The device has scanout formats for all of them, and the translation
 already covers ARGB8888. Offer ARGB8888, XBGR8888 and ABGR8888 on the
 primary plane, translate the RGBA-ordered two, and accept them when a
 framebuffer is created. XRGB8888 stays first, the preferred format.
+
+A plane offering formats with alpha must say how it blends. The host
+shows the colour channels as they are, which over the black below the
+primary plane is pre-multiplied blending, so the primary plane declares
+that, as the cursor plane already did.
 ---
  drivers/gpu/drm/virtio/virtgpu_display.c |    4 +++-
- drivers/gpu/drm/virtio/virtgpu_plane.c   |    9 +++++++++
- 2 files changed, 12 insertions(+), 1 deletion(-)
+ drivers/gpu/drm/virtio/virtgpu_plane.c   |   14 +++++++++++---
+ 2 files changed, 14 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_display.c b/drivers/gpu/drm/virtio/virtgpu_display.c
 --- a/drivers/gpu/drm/virtio/virtgpu_display.c
@@ -45,18 +50,30 @@ diff --git a/drivers/gpu/drm/virtio/virtgpu_plane.c b/drivers/gpu/drm/virtio/vir
  };
  
  static const uint32_t virtio_gpu_cursor_formats[] = {
-@@ -70,6 +73,12 @@
+@@ -69,6 +72,12 @@
+ 		break;
  	case DRM_FORMAT_BGRA8888:
  		format = VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM;
- 		break;
++		break;
 +	case DRM_FORMAT_XBGR8888:
 +		format = VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM;
 +		break;
 +	case DRM_FORMAT_ABGR8888:
 +		format = VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM;
-+		break;
+ 		break;
  	default:
  		/*
- 		 * This should not happen, we handle everything listed
+@@ -645,9 +654,8 @@
+ 
+ 	if (type == DRM_PLANE_TYPE_PRIMARY)
+ 		drm_plane_enable_fb_damage_clips(plane);
+-	else if (type == DRM_PLANE_TYPE_CURSOR)
+-		drm_plane_create_blend_mode_property(plane,
+-						     BIT(DRM_MODE_BLEND_PREMULTI));
++	drm_plane_create_blend_mode_property(plane,
++					     BIT(DRM_MODE_BLEND_PREMULTI));
+ 
+ 	return plane;
+ }
 -- 
 2.47.0
