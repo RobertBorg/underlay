@@ -1,19 +1,19 @@
 # The guest side of Underlay that is not the kernel: GPU environment,
 # pacing, growing the disk, the console font, making the first account, a
 # boot without waits, how libinput takes the Mac's trackpad, no sleep of
-# the guest's own, the Mac's battery, and the app's packages as a
-# pacman repository.
+# the guest's own, the Mac's battery, the app's packages as a pacman
+# repository, and Chromium's GPU flags.
 # No desktop: what to install is the user's choice.
 pkgname=underlay-guest
 pkgver=1
-pkgrel=10
+pkgrel=11
 pkgdesc="Settings for Arch Linux ARM running under Underlay"
 arch=('any')
 url="https://github.com/seg6/underlay"
 license=('Apache-2.0')
 depends=('linux-underlay' 'underlay-agent' 'mesa' 'vulkan-virtio' 'systemd' 'sudo' 'terminus-font')
 install=underlay-guest.install
-backup=('etc/environment.d/50-underlay-mesa.conf')
+backup=('etc/environment.d/50-underlay-mesa.conf' 'etc/chromium-flags.conf')
 source=('50-underlay-mesa.conf'
         'underlay.modprobe.conf'
         '50-root.conf'
@@ -27,8 +27,9 @@ source=('50-underlay-mesa.conf'
         '50-underlay-sleep.conf'
         'underlay-modules.conf'
         'sync-repo'
-        'underlay-repo.service')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'underlay-repo.service'
+        'chromium-flags.conf')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 50-underlay-mesa.conf "$pkgdir/etc/environment.d/50-underlay-mesa.conf"
@@ -45,4 +46,5 @@ package() {
   install -Dm644 underlay-modules.conf "$pkgdir/usr/lib/modules-load.d/underlay.conf"
   install -Dm755 sync-repo "$pkgdir/usr/lib/underlay/sync-repo"
   install -Dm644 underlay-repo.service "$pkgdir/usr/lib/systemd/system/underlay-repo.service"
+  install -Dm644 chromium-flags.conf "$pkgdir/etc/chromium-flags.conf"
 }
