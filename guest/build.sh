@@ -66,7 +66,8 @@ packages() {
     k=$(ls /out/kernel/linux-underlay-[0-9]*.pkg.tar.* | sort -V | tail -1)
     setup
     (cd /build/guest/underlay-agent && runuser -u alarm -- makepkg --noconfirm)
-    (cd /build/guest/underlay-guest && runuser -u alarm -- makepkg --noconfirm)
+    # Files only: what it depends on is for the guest to have, not the builder.
+    (cd /build/guest/underlay-guest && runuser -u alarm -- makepkg --noconfirm --nodeps)
     rm -rf /out/pkgs && mkdir -p /out/pkgs
     cp "$k" /build/guest/underlay-agent/*.pkg.tar.* /build/guest/underlay-guest/*.pkg.tar.* /out/pkgs/
     # The builder's initramfs holds this kernel's modules.
