@@ -53,8 +53,13 @@ mirrors, builds the disk and boots it.
 1. Download `Underlay.dmg` from the
    [latest release](https://github.com/seg6/underlay/releases/latest).
 2. Drag Underlay to the Applications folder and open it.
-3. On the first launch, open System Settings, go to Privacy & Security and
-   choose Open Anyway.
+3. macOS blocks the first launch. Allow it from Terminal:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Underlay.app
+   ```
+
+   Or open System Settings, go to Privacy & Security and choose Open Anyway.
 4. Follow the first-run window. Setup takes a few minutes, most of it
    downloading packages.
 

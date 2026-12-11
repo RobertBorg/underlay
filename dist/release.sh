@@ -31,9 +31,13 @@ body=$(mktemp)
 {
     [ -n "$notes" ] && cat "$notes" && echo
     cat <<NOTES
-**Install.** Open the image and drag Underlay to Applications. On the first
-launch, allow it under System Settings, Privacy & Security, Open Anyway.
-Apple silicon, macOS 26 or later.
+**Install.** Open the image and drag Underlay to Applications. macOS blocks
+the first launch; allow it with
+
+    xattr -dr com.apple.quarantine /Applications/Underlay.app
+
+or under System Settings, Privacy & Security, Open Anyway. Apple silicon,
+macOS 26 or later.
 
 \`Underlay.dmg\` sha256 \`$sum\`, built from $head.
 NOTES

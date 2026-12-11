@@ -119,6 +119,8 @@ img, video { max-width: 100%; display: block; }
 .why a:hover, .nums dd a:hover { color: var(--ink); }
 
 .get { display: grid; grid-template-columns: 1fr auto; gap: 30px; align-items: end; }
+.get .first { grid-column: 1 / -1; margin: 0; line-height: 1.7; }
+.get .first code { color: var(--ink); font: inherit; user-select: all; }
 
 footer { display: flex; align-items: center; gap: 22px; padding: 22px clamp(14px, 3vw, 34px) 14px; }
 footer .word { font: 600 18px var(--sans); letter-spacing: -.03em; color: var(--ink); display: flex; gap: 9px; align-items: center; }
@@ -290,6 +292,7 @@ footer a:hover { color: var(--ink); }
         <a class="pill light" href="https://github.com/seg6/underlay/releases/latest/download/Underlay.dmg">Download Underlay</a>
         <a class="pill" href="https://github.com/seg6/underlay">Source</a>
       </div>
+      <p class="mono first">macOS blocks the first launch. To allow it, run this in Terminal:<br><code>xattr -dr com.apple.quarantine /Applications/Underlay.app</code></p>
     </div>
   </section>
 </main>
