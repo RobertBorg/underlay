@@ -1,0 +1,43 @@
+#!/bin/bash
+# Publishes target/Underlay.dmg as a GitHub release of the commit it was
+# built from.
+#
+#   dist/release.sh [-n NOTES.md]
+#
+# Build the app and its disk image first (dist/bundle.sh, dist/dmg.sh). The
+# version is the workspace's (Cargo.toml), the tag v<version>. Needs gh,
+# logged in, and a clean tree whose head is pushed: the tag names what
+# anyone can fetch, and the image should be built from it.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+notes=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -n) notes=$2; shift 2 ;;
+        *) echo "usage: release.sh [-n NOTES.md]" >&2; exit 2 ;;
+    esac
+done
+dmg=target/Underlay.dmg
+[ -f "$dmg" ] || { echo "no $dmg: run dist/bundle.sh and dist/dmg.sh" >&2; exit 1; }
+[ -z "$(git status --porcelain)" ] || { echo "the tree has changes" >&2; exit 1; }
+git fetch -q origin
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "head is not origin/main: push first" >&2; exit 1; }
+head=$(git rev-parse --short HEAD)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+tag=v$version
+sum=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
+body=$(mktemp)
+{
+    [ -n "$notes" ] && cat "$notes" && echo
+    cat <<NOTES
+**Install.** Open the image and drag Underlay to Applications. On the first
+launch, allow it under System Settings, Privacy & Security, Open Anyway.
+Apple silicon, macOS 26 or later.
+
+\`Underlay.dmg\` sha256 \`$sum\`, built from $head.
+NOTES
+} > "$body"
+gh release create "$tag" "$dmg" --target "$(git rev-parse HEAD)" --title "Underlay $version" \
+    --notes-file "$body" --latest
+rm -f "$body"
