@@ -23,8 +23,10 @@ On the Mac:
 - Apple silicon and macOS 26 or later
 - Xcode's command-line tools
 - Rust
+- Go
 - Homebrew packages: `meson ninja pkgconf llvm lld libepoxy vulkan-loader
-  vulkan-headers glslang`
+  vulkan-headers glslang spirv-tools spirv-headers spirv-llvm-translator
+  libclc zstd`
 
 For the guest kernel and packages:
 
