@@ -1,0 +1,10 @@
+#!/usr/bin/ash
+# Before `encrypt`: the Mac's key for the volume, if it gives one. With
+# /dev/mapper/NAME there, `encrypt` does nothing; without, it asks the
+# console for the passphrase.
+
+run_hook() {
+    [ -n "${cryptdevice}" ] || return 0
+    modprobe -a -q dm-crypt vmw_vsock_virtio_transport >/dev/null 2>&1
+    /usr/lib/underlay/underlay-agent unlock "${cryptdevice}" "${underlay_plain}" || true
+}

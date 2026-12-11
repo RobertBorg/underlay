@@ -2,7 +2,7 @@
 # (crates/underlay-agent): makepkg runs here, in a checkout of the repo.
 pkgname=underlay-agent
 pkgver=0.1.0
-pkgrel=14
+pkgrel=15
 pkgdesc="Underlay's guest agent: power off, the clock, the Mac's battery, clipboard, time zone and scrolling, ports and commands for the Mac, and mac-open"
 arch=('aarch64')
 url="https://github.com/seg6/underlay"
@@ -10,8 +10,8 @@ license=('Apache-2.0')
 depends=('gcc-libs' 'glibc' 'systemd')
 makedepends=('cargo')
 install=underlay-agent.install
-source=('underlay-agent.service' 'org.underlay.Host.conf')
-sha256sums=('SKIP' 'SKIP')
+source=('underlay-agent.service' 'org.underlay.Host.conf' 'initcpio-install' 'initcpio-hook')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
 options=('!lto')
 
 _workspace() { cd "$startdir/../.."; }
@@ -34,5 +34,8 @@ package() {
   install -d "$pkgdir/usr/bin"
   ln -s ../lib/underlay/underlay-agent "$pkgdir/usr/bin/mac-open"
   install -Dm644 underlay-agent.service "$pkgdir/usr/lib/systemd/system/underlay-agent.service"
+  # For a machine whose disk is encrypted: asks the Mac for the key.
+  install -Dm644 initcpio-install "$pkgdir/usr/lib/initcpio/install/underlay-unlock"
+  install -Dm644 initcpio-hook "$pkgdir/usr/lib/initcpio/hooks/underlay-unlock"
   install -Dm644 org.underlay.Host.conf "$pkgdir/usr/share/dbus-1/system.d/org.underlay.Host.conf"
 }

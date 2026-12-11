@@ -134,6 +134,9 @@ impl Control {
                     Frame::Prefs(p) => agent.prefs(p),
                     Frame::Account(a) => agent.account(a),
                     Frame::Sleep => agent.sleep(),
+                    // The disk's keys are the daemon's to pass on, to
+                    // an initramfs that has no agent yet.
+                    Frame::Bridge(b) if b.topic == "disk-keys" => crate::diskkey::answered(&b),
                     Frame::Bridge(b) => agent.bridge(b),
                     Frame::Suspended | Frame::Stats(_) => log::warn!("control: the app sent a frame that is ours to send"),
                     Frame::Stop => return Ok(()),

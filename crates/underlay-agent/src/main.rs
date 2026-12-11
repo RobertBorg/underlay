@@ -41,6 +41,8 @@ mod sessions;
 #[cfg(target_os = "linux")]
 mod touch;
 #[cfg(target_os = "linux")]
+mod unlock;
+#[cfg(target_os = "linux")]
 mod suspend;
 
 fn main() {
@@ -61,6 +63,16 @@ fn main() {
         Some("desk") => desk::main(),
         // Run by PAM: the Mac's Touch ID in place of typing the password.
         Some("touch") => touch::main(),
+        // From the initramfs: the Mac's key for an encrypted disk.
+        Some("unlock") => unlock::main(&args[2..]),
+        // What the app's "Encrypt" does, by hand.
+        Some("disk-prepare") => match unlock::prepare(args.get(2).map(String::as_str).unwrap_or("")) {
+            Ok(()) => println!("the next start encrypts the disk"),
+            Err(e) => {
+                eprintln!("underlay-agent: {e}");
+                std::process::exit(1);
+            }
+        },
         // One session's scrolling direction, as that session's user.
         Some("scroll") => scroll::main(),
         // In place of the sleep systemd-suspend.service would do.

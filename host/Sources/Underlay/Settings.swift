@@ -274,12 +274,94 @@ private struct MachineTab: View {
                     Text("\(Config.gigabytes(model.diskUsed)) used on the Mac. It can grow, not shrink.")
                 }
             }
+            EncryptionSection(model: model)
             Section {
                 Toggle("Open Underlay when I log in", isOn: $model.startAtLogin)
             }
             RestartNote(model: model)
         }
         .formStyle(.grouped)
+    }
+}
+
+/// The disk's encryption: what it is, and the way to it.
+private struct EncryptionSection: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var lock = DiskLock.shared
+    @State private var asking = false
+    @State private var first = ""
+    @State private var second = ""
+
+    private var room: Int64 { DiskLock.roomNeeded(diskBytes: Int64(model.diskGB) << 30, usedBytes: Int64(model.diskUsed)) }
+
+    var body: some View {
+        Section("Encryption") {
+            switch lock.state {
+            case .unknown:
+                Text("Linux says what its disk is once it has started.").foregroundStyle(.secondary)
+            case .plain:
+                LabeledContent {
+                    Button("Encrypt…") { asking = true }.disabled(room > DiskLock.roomFree)
+                } label: {
+                    Text("The disk is not encrypted")
+                    Text(room > DiskLock.roomFree
+                        ? "Encrypting writes the whole disk once: the Mac needs \(Config.gigabytes(UInt64(room))) free for it, and gets back what Linux does not use."
+                        : "Encrypted, it opens with Touch ID on this Mac, or with a passphrase anywhere.")
+                }
+            case .preparing:
+                LabeledContent { ProgressView().controlSize(.small) } label: { Text("Getting Linux ready to encrypt…") }
+            case .pending:
+                LabeledContent {
+                    Button("Restart Linux") { model.onRestart() }
+                } label: {
+                    Text("The disk is encrypted at the next start")
+                    Text("About a minute for each 50 GB of disk. Linux starts when it is done.")
+                }
+            case .encrypting(let percent):
+                LabeledContent {
+                    ProgressView(value: Double(percent), total: 100).frame(width: 190)
+                } label: {
+                    Text("Encrypting, \(percent)%")
+                    Text("Linux starts when it is done. Switched off part way, it goes on at the next start.")
+                }
+            case .encrypted:
+                LabeledContent {
+                    if lock.hasKey { Button("Forget This Mac's Key") { lock.forgetKey() } }
+                } label: {
+                    Text("The disk is encrypted")
+                    Text(lock.hasKey
+                        ? "This Mac's keychain opens it after Touch ID. Without that, and on any other computer, the passphrase does."
+                        : "This Mac has no key for it: the passphrase is asked for at each start.")
+                }
+            case .failed(let why):
+                LabeledContent {
+                    Button("Encrypt…") { asking = true }
+                } label: {
+                    Text("The disk could not be encrypted")
+                    Text(why)
+                }
+            }
+        }
+        .sheet(isPresented: $asking) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("A passphrase for Linux's disk").font(.headline)
+                Text("It opens the disk when Touch ID or this Mac is not there to. Nothing can recover it: without it and without this Mac's key, what is on the disk is gone.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                SecureField("Passphrase", text: $first)
+                SecureField("Again", text: $second)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { asking = false; first = ""; second = "" }.keyboardShortcut(.cancelAction)
+                    Button("Encrypt") {
+                        lock.encrypt(passphrase: first)
+                        asking = false; first = ""; second = ""
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(first.count < 8 || first != second)
+                }
+            }
+            .padding(20).frame(width: 380)
+        }
     }
 }
 

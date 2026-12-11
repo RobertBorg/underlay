@@ -165,6 +165,11 @@ impl Agent {
         self.to_app(Frame::Stats(s));
     }
 
+    /// From the daemon itself, for the app.
+    pub fn to_app_bridge(&self, b: underlay_proto::Bridge) {
+        self.to_app(Frame::Bridge(b));
+    }
+
     fn to_app(&self, f: Frame) {
         let mut out = Vec::new();
         f.encode(&mut out);

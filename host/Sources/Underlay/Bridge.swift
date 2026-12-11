@@ -36,6 +36,9 @@ enum Bridge {
             case "ready":
                 Media.shared.resend()
                 Touch.shared.resend()
+            case "disk": DiskLock.shared.asked(fields)
+            case "disk-state": DiskLock.shared.said(fields)
+            case "disk-prepared": DiskLock.shared.prepared(fields)
             case "touch": Touch.shared.ask(fields)
             case "touch-cancel": Touch.shared.cancel(fields.first ?? "")
             case "notice": Notices.shared.show(fields)

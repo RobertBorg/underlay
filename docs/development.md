@@ -362,6 +362,33 @@ minute gone, no host at all) and PAM asks for Linux's password as before.
 The password is never removed from the path, so a Mac without its
 fingerprints is a Linux that asks for its password.
 
+**An encrypted disk.** LUKS2 on the root partition, opened in the
+initramfs as on any Arch install (`cryptdevice=`, mkinitcpio's `encrypt`).
+Ours is where the key comes from: a hook, `underlay-unlock`, runs first
+and asks the host over vsock (`DISK_PORT`; `underlayd`'s `diskkey` passes
+the question to the app, `DiskLock.swift`). The volume has two key slots:
+a random key in the Mac's keychain, handed over after Touch ID, and a
+passphrase, which the app asks for when the keychain or the finger is not
+there, and which `encrypt` asks for on the console when no host answers.
+Either opens the disk with plain `cryptsetup` anywhere.
+
+Encrypting is in place. Settings, Machine, Encrypt takes the passphrase
+and has the agent get ready (`disk-prepare`: an mkinitcpio drop-in with
+the two hooks, a rebuilt initramfs, a boot entry `arch-luks.conf` naming
+the volume to be, made the default). On the next start the hook finds the
+partition still plain, gets both keys, shrinks the filesystem by 32 MiB
+for the header and runs `cryptsetup reencrypt --encrypt`, which goes on
+where it stopped if interrupted. If it cannot begin, Linux starts as it
+was. All of the disk is written once, so the disk's file on the Mac grows
+to its full size until Linux's next `fstrim` gives back what is unused.
+A disk made larger in the settings is larger in Linux from the second
+start after: the first grows the partition under a volume opened at the
+old size.
+
+Without the app: `underlayd --disk-key-file FILE --disk-pass-file FILE`
+answer in its place, and `underlay-agent disk-prepare VOLUME` (a UUID of
+your choosing) is what the Encrypt button has the agent do.
+
 ## First run
 
 With no disk yet, the bundled app first shows a window: what Underlay

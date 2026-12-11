@@ -1,0 +1,22 @@
+#!/bin/bash
+# The initramfs of a machine whose disk is encrypted: see the hook.
+
+build() {
+    add_module 'dm-crypt'
+    add_module 'vmw_vsock_virtio_transport'
+    add_binary /usr/lib/underlay/underlay-agent
+    add_binary cryptsetup
+    add_binary e2fsck
+    add_binary resize2fs
+    add_binary dumpe2fs
+    add_runscript
+}
+
+help() {
+    cat <<HELPEOF
+Asks the Mac for the key of the volume cryptdevice= names, before the
+encrypt hook asks the console for its passphrase; and encrypts the root
+partition in place where the machine was set to be (underlay_plain=).
+Goes before encrypt in HOOKS.
+HELPEOF
+}

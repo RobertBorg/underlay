@@ -9,6 +9,7 @@ mod agent;
 mod control;
 mod display;
 mod forward;
+mod diskkey;
 mod hostopen;
 mod input;
 mod krun;
@@ -93,6 +94,14 @@ struct Args {
     /// to the front (`mac-open --app`): `apps.tsv` and an icon for each.
     #[arg(long, value_name = "DIR")]
     mac_apps: Option<PathBuf>,
+    /// A file holding the key of the guest's encrypted disk, for its
+    /// initramfs, in place of asking the app (and so the keychain).
+    #[arg(long, value_name = "FILE")]
+    disk_key_file: Option<PathBuf>,
+    /// A file holding the passphrase of the guest's encrypted disk: tried
+    /// after the key, and given with it when the disk is first encrypted.
+    #[arg(long, value_name = "FILE")]
+    disk_pass_file: Option<PathBuf>,
     /// Where the guest console goes.
     #[arg(long)]
     console: Option<PathBuf>,
@@ -320,6 +329,16 @@ fn main() -> Result<()> {
             k(
                 "krun_add_vsock_port2",
                 krun::krun_add_vsock_port2(ctx, underlay_proto::exec::PORT, path.as_ptr(), true),
+            )?
+        };
+    }
+    {
+        let files = diskkey::Files { key: args.disk_key_file.clone(), pass: args.disk_pass_file.clone() };
+        let path = cstr(&diskkey::listen(agent, files)?)?;
+        unsafe {
+            k(
+                "krun_add_vsock_port",
+                krun::krun_add_vsock_port(ctx, underlay_proto::exec::DISK_PORT, path.as_ptr()),
             )?
         };
     }

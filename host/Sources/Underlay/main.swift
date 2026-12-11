@@ -305,6 +305,7 @@ final class App: NSObject, NSApplicationDelegate {
             if kind == Proto.Kind.bridge.rawValue { Bridge.receive(payload) }
         }) {}
         Bridge.send = { [weak self] data in self?.control.send(data) }
+        DiskLock.shared.show = { [weak self] in self?.showSettings(tab: 0) }
         _ = Media.shared
 
         let screens = Screens.current()

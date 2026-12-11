@@ -114,6 +114,7 @@ fn serve(
     ports.set_host(conn.try_clone().ok().filter(|_| version >= 8));
     // A host before protocol 9 carries nothing between the app and a desktop.
     desks.set_host(conn.try_clone().ok().filter(|_| version >= 9));
+    crate::unlock::report(desks);
     let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, suspend, desks);
     desks.set_host(None);
     ports.set_host(None);
@@ -149,7 +150,7 @@ fn serve_messages(
             Msg::Prefs(p) => follow.update(p),
             Msg::Account(a) => crate::account::received(&a),
             Msg::Bridge(b) => {
-                if !crate::touch::from_mac(&b) {
+                if !crate::touch::from_mac(&b) && !crate::unlock::from_mac(&b, desks) {
                     desks.mac_said(b);
                 }
             }
