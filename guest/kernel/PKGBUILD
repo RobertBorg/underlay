@@ -9,7 +9,8 @@ _srcname=linux-7.3
 _kernelname=${pkgbase#linux}
 _desc="Underlay guest (Arch Linux ARM linux-aarch64 with virtio changes)"
 pkgver=7.3.8
-pkgrel=10
+pkgrel=11
+_loopbackver=0.15.4
 arch=('aarch64')
 url="http://www.kernel.org/"
 license=('GPL-2.0-only')
@@ -17,6 +18,7 @@ makedepends=('xmlto' 'docbook-xsl' 'kmod' 'inetutils' 'bc' 'git' 'python')
 options=('!strip')
 source=("https://www.kernel.org/pub/linux/kernel/v7.x/${_srcname}.tar.xz"
         "https://www.kernel.org/pub/linux/kernel/v7.x/patch-${pkgver}.xz"
+        "v4l2loopback-${_loopbackver}.tar.gz::https://codeload.github.com/v4l2loopback/v4l2loopback/tar.gz/refs/tags/v${_loopbackver}"
         '0001-arm64-dts-rockchip-disable-pwm0-on-rk3399-firefly.patch'
         '0002-pps-Compatibility-hack-should-be-X86-specific.patch'
         '0003-Revert-arm64-dts-rockchip-Move-rk3568-PCIe3-MSI-to-u.patch'
@@ -32,6 +34,7 @@ source=("https://www.kernel.org/pub/linux/kernel/v7.x/${_srcname}.tar.xz"
         'linux.preset')
 sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953'
             '3ae93412aa342bc40fe1bc372308c435505c01b2e266b73c01f55d2ef801523c'
+            '21a17702648aa6a937b88a93bd71ef9f547815ead28719cafcfcc247396643dc'
             '3cc4e31aef52c091b86609f2750069cad44a089c3b9228585d2375b72967d076'
             'b0ac7e7828601b034c5f82cf5d0bf7a0fdc67fc79644fc4ebd2ac20c167c13a7'
             '9b7bbd201e08602a829fb1293541764863dddcc4f046e5befd801a9af78ca9e9'
@@ -92,7 +95,7 @@ build() {
   # build!
   unset LDFLAGS
   make ${MAKEFLAGS} Image Image.gz modules
-  # Generate device tree blobs with symbols to support applying device tree overlays in U-Boot
+  make ${MAKEFLAGS} M="$srcdir/v4l2loopback-${_loopbackver}" modules
 }
 
 _package() {
@@ -117,6 +120,8 @@ _package() {
 
   echo "Installing modules..."
   make INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install
+  make M="$srcdir/v4l2loopback-${_loopbackver}" INSTALL_MOD_PATH="$pkgdir/usr" \
+    INSTALL_MOD_DIR=updates/underlay INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install
 
   # remove build link
   rm "$modulesdir"/build

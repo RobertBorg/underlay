@@ -10,6 +10,7 @@
 // Displays, the control socket and the display channel are added to
 // underlayd's arguments here. Ctrl+Option+Command+Q stops the guest.
 import AppKit
+import AVFoundation
 
 struct Options {
     var underlayd = ""
@@ -91,6 +92,10 @@ final class App: NSObject, NSApplicationDelegate {
     lazy var power = PowerSource { [weak self] s in self?.control?.send(Proto.power(s)) }
     lazy var prefs = MacPrefs { [weak self] p in self?.control?.send(p) }
     let sleep = SleepWatch()
+    let webcam = Webcam()
+    var webcamSocket: String?
+    private var macSleeping = false
+    private var macSessionActive = true
     var synthetic: SyntheticTouch?
     var control: Control!
     let clipboard = Clipboard()
@@ -218,15 +223,32 @@ final class App: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.cameBack()
+            self?.refreshWebcam()
         }
         // The guest's counter stopped while the Mac slept; its agent sets
         // the clock again.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                           object: nil, queue: .main) { [weak self] _ in
             self?.sleep.manual = false
+            self?.macSleeping = false
+            self?.refreshWebcam()
             self?.control.send(Proto.wake())
         }
-        sleep.onWillSleep = { [weak self] in self?.control.send(Proto.sleep()) }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            self?.macSessionActive = false
+            self?.refreshWebcam()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            self?.macSessionActive = true
+            self?.refreshWebcam()
+        }
+        sleep.onWillSleep = { [weak self] in
+            self?.macSleeping = true
+            self?.refreshWebcam()
+            self?.control.send(Proto.sleep())
+        }
         sleep.onNoSleep = { [weak self] in self?.control.send(Proto.wake()) }
         sleep.guestInFront = { [weak self] in NSApp.isActive && self?.away == false }
         sleep.start()
@@ -352,6 +374,8 @@ final class App: NSObject, NSApplicationDelegate {
             NSLog("Underlay: underlayd exited with %d", proc.terminationStatus)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.webcamSocket = nil
+                self.refreshWebcam()
                 if self.restarting, !self.stopping {
                     self.restarting = false
                     self.reboot()
@@ -377,6 +401,21 @@ final class App: NSObject, NSApplicationDelegate {
         }
         do { try p.run() } catch { fail("starting \(options.underlayd): \(error.localizedDescription)") }
         vm = p
+        webcamSocket = arguments.firstIndex(of: "--webcam").flatMap { index in
+            arguments.dropFirst(index + 1).first
+        }
+        settings?.model.cameraRelayAvailable = webcamSocket != nil
+        refreshWebcam()
+    }
+
+    func refreshWebcam() {
+        guard Machines.current.shareCamera == true, !stopping, !restarting,
+              !sleep.manual, !macSleeping, macSessionActive, let vm, vm.isRunning, let webcamSocket,
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            webcam.useEndpoint(nil)
+            return
+        }
+        webcam.useEndpoint(WebcamEndpoint(path: webcamSocket, process: vm))
     }
 
     /// Tells the guest, through its agent, which part of each scanout the
@@ -665,6 +704,7 @@ final class App: NSObject, NSApplicationDelegate {
     func stop() {
         stopping = true
         restarting = false
+        refreshWebcam()
         control.send(Proto.stop())
         // Give the guest time to power off, then make sure.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.vm?.terminate() }

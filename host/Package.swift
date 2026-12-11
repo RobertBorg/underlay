@@ -19,5 +19,6 @@ let package = Package(
                 "-Xlinker", "__info_plist", "-Xlinker", Context.packageDirectory + "/Info.plist",
             ])]
         ),
+        .testTarget(name: "UnderlayTests", dependencies: ["Underlay"]),
     ]
 )

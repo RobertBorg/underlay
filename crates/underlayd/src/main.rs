@@ -20,7 +20,10 @@ mod shaders;
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use std::ffi::CString;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -90,6 +93,9 @@ struct Args {
     /// command to place itself.
     #[arg(long)]
     exec: Option<PathBuf>,
+    /// A private Unix socket for the app's camera stream to the guest.
+    #[arg(long)]
+    webcam: Option<PathBuf>,
     /// Lets the guest have the Mac open a web address, or show a shared
     /// file in the Finder (`mac-open` there).
     #[arg(long)]
@@ -193,6 +199,26 @@ fn lock_disk(path: &Path) -> Result<()> {
 fn parse_owner(s: &str) -> Result<(u32, u32), String> {
     let (uid, gid) = s.split_once(':').ok_or("not UID:GID")?;
     Ok((uid.parse().map_err(|_| "not a user number")?, gid.parse().map_err(|_| "not a group number")?))
+}
+
+/// A VM reboot reuses the app's runtime directory. libkrun leaves its
+/// socket there, so reclaim it once the previous listener has gone away.
+fn prepare_webcam_socket(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_socket() => bail!("{} is not a webcam socket", path.display()),
+        Ok(_) => (),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("checking webcam socket {}", path.display())),
+    }
+
+    match UnixStream::connect(path) {
+        Ok(_) => bail!("webcam socket {} is already listening", path.display()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+            std::fs::remove_file(path).with_context(|| format!("removing stale webcam socket {}", path.display()))
+        }
+        Err(error) => Err(error).with_context(|| format!("checking webcam socket {}", path.display())),
+    }
 }
 
 fn main() -> Result<()> {
@@ -349,6 +375,16 @@ fn main() -> Result<()> {
             )?
         };
     }
+    if let Some(path) = &args.webcam {
+        prepare_webcam_socket(path)?;
+        let path = cstr(path)?;
+        unsafe {
+            k(
+                "krun_add_vsock_port2 (webcam)",
+                krun::krun_add_vsock_port2(ctx, underlay_proto::WEBCAM_PORT, path.as_ptr(), true),
+            )?
+        };
+    }
     {
         let files = diskkey::Files { key: args.disk_key_file.clone(), pass: args.disk_pass_file.clone() };
         let path = cstr(&diskkey::listen(agent, files)?)?;
@@ -443,4 +479,34 @@ fn main() -> Result<()> {
     let ret = unsafe { krun::krun_start_enter(ctx) };
     krun::check("krun_start_enter", ret)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn webcam_socket_can_be_reused_after_the_previous_vm_exits() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("underlay-webcam-test-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("camera.sock");
+        let result = (|| {
+            let listener = UnixListener::bind(&path)?;
+            assert!(prepare_webcam_socket(&path).is_err());
+            assert!(path.exists());
+            drop(listener);
+
+            prepare_webcam_socket(&path)?;
+            drop(UnixListener::bind(&path)?);
+            std::fs::remove_file(&path)?;
+
+            std::fs::write(&path, "keep this file")?;
+            assert!(prepare_webcam_socket(&path).is_err());
+            assert_eq!(std::fs::read_to_string(&path)?, "keep this file");
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&dir)?;
+        result
+    }
 }

@@ -23,6 +23,10 @@ pub mod exec;
 
 pub use clip::Clip;
 
+/// A separate stream for the native camera receiver. Port 1104 is used by
+/// the standalone webcam relay's TLS protocol.
+pub const WEBCAM_PORT: u32 = 1105;
+
 /// Bumped on every incompatible change to either channel.
 pub const VERSION: u32 = 8;
 

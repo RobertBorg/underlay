@@ -42,6 +42,7 @@ instead.
 | Control the Mac's media player | Any process on a session bus | Six fixed commands (play, pause, play/pause, stop, next, previous), sent only to Spotify or Music, and only to the one that last reported playing | `mediaInLinux`, off by default |
 | Request Touch ID | Any process | See [Touch ID](#touch-id). One prompt at a time, only while Linux is in front. | `touchID`, off by default |
 | Request the disk key | Any process | See [Disk encryption](#disk-encryption) | None |
+| Request a camera frame | Any process | One frame per request on the active machine's private camera stream, with macOS camera permission. Capture ends on stop, disconnect, or after two seconds without frame requests. | Camera sharing, off by default per machine |
 
 ### Notes
 
@@ -61,6 +62,13 @@ guest only when the user switches to it.
 
 **Media metadata.** The title, artist and album of what is playing on the
 Mac are sent to the guest only when `mediaInLinux` is enabled.
+
+**Camera.** Enabling sharing grants this VM access to the camera. The
+Unix socket is in the app's mode-0700 runtime directory. On each
+connection, the app checks that the socket's peer process ID matches the
+running `underlayd` it launched for the VM. The receiver accepts vsock
+connections from the host address. Underlay carries frames in memory
+over this channel.
 
 ## Requests the guest accepts from the host
 

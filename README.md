@@ -26,7 +26,7 @@ mirrors, builds the disk and boots it.
 | Graphics | Vulkan 1.4 on the Mac's GPU through Venus and KosmicKrisp, and OpenGL 4.6 through Zink. |
 | Input | Every key reaches Linux, including system shortcuts and media keys. The trackpad is passed through as a multitouch touchpad, so scrolling, tapping and gestures are handled by libinput. |
 | Boot | A login prompt in under a second. The guest boots by EFI and systemd-boot from its own disk. |
-| Hardware | Sound, the microphone, networking, the battery, the lid, sleep, the clock and the time zone. |
+| Hardware | Sound, the microphone, the built-in camera, networking, the battery, the lid, sleep, the clock and the time zone. |
 | Storage | A sparse disk image that grows on demand, with optional LUKS encryption unlocked by the Mac's keychain after Touch ID, or by a passphrase. |
 | Shared folders | Selected Mac folders appear in Linux under `/mnt/mac`. |
 | Clipboard | One clipboard for text and images, synchronised when switching between Linux and macOS. |
@@ -37,7 +37,6 @@ mirrors, builds the disk and boots it.
 
 ### Known limitations
 
-- The camera is not available in Linux.
 - Video decoding is not hardware accelerated.
 - Touch ID does not unlock Linux screen lockers.
 
@@ -78,6 +77,14 @@ Control-Option-Command:
 | ⌃⌥⌘F | Show or hide the frame rate overlay |
 
 Holding Control-Option-Command shows this list on screen.
+
+To use the camera, turn on **Share the built-in camera with Linux** in
+**Settings → Sharing**, grant macOS Camera access, and select **Underlay
+Camera** in the Linux app.
+
+If the Linux machine was created before camera support, start it with the
+updated Underlay app, run `sudo pacman -Syu` inside Linux, then restart
+Linux to load the new kernel and camera receiver.
 
 From the Mac's terminal, once the command-line tool is installed from
 the settings window:

@@ -12,6 +12,7 @@ reasons behind the larger choices are in [design.md](design.md).
 - [Display](#display)
 - [Input](#input)
 - [Sound](#sound)
+- [Camera](#camera)
 - [Power, sleep and the clock](#power-sleep-and-the-clock)
 - [Shared folders](#shared-folders)
 - [Host and guest integration](#host-and-guest-integration)
@@ -239,6 +240,22 @@ and holds the microphone only while something in the guest is recording.
 
 The base image has no sound server. PipeWire with WirePlumber, installed
 by the desktop setup, detects the card as a stereo sink and source.
+
+## Camera
+
+The host app captures the Mac's built-in camera with AVFoundation. Camera
+sharing is off by default and is enabled separately for each machine in
+**Settings → Sharing**. The Linux camera appears as **Underlay Camera**.
+Listing devices leaves the physical camera idle.
+
+The app connects to a Unix socket in the VM's private runtime directory.
+libkrun maps it to the guest camera service over vsock. The guest service
+creates a V4L2 loopback device and requests one frame at a time while a
+client is streaming. A udev rule holds back desktop access until the
+receiver attaches its producer, so PipeWire first sees a capture device.
+The host sends 1280 × 720 NV12 and the guest writes
+planar YUV420 to the device. `linux-underlay` ships the matching loopback
+module and `underlay-agent` ships the receiver.
 
 ## Power, sleep and the clock
 

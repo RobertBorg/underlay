@@ -1,0 +1,18 @@
+[Unit]
+Description=Underlay guest camera receiver
+
+[Service]
+Type=simple
+ExecCondition=/usr/bin/modprobe -n v4l2loopback
+ExecStartPre=/usr/bin/modprobe v4l2loopback devices=0
+ExecStart=/usr/lib/underlay/webcam
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_VSOCK
+
+[Install]
+WantedBy=multi-user.target

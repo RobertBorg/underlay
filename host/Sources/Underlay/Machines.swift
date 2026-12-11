@@ -25,6 +25,8 @@ struct Machine: Codable, Equatable, Identifiable {
     var memoryMiB = 0
     var diskGiB = 0
     var shares: [SharedFolder] = []
+    /// Older machines have no camera setting and start with sharing off.
+    var shareCamera: Bool?
     var created = Date()
 
     var folder: URL { Machines.root.appendingPathComponent(id) }
@@ -176,6 +178,7 @@ enum Machines {
         var m = src
         m.name = name(free: "\(src.name) copy", among: all.map(\.name))
         m.id = freeID(m.name)
+        m.shareCamera = nil
         m.created = Date()
         try fm.createDirectory(at: m.folder, withIntermediateDirectories: true)
         if src.installed {

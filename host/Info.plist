@@ -4,6 +4,7 @@
 <dict>
     <key>CFBundleIdentifier</key><string>io.github.seg6.underlay</string>
     <key>CFBundleName</key><string>Underlay</string>
+    <key>NSCameraUsageDescription</key><string>Allow Linux apps in this machine to use the Mac’s built-in camera while they capture video.</string>
     <key>NSMicrophoneUsageDescription</key><string>Linux apps that record sound get the microphone while they record.</string>
 </dict>
 </plist>

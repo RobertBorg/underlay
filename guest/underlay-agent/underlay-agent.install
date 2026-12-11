@@ -1,3 +1,10 @@
 post_install() {
     systemctl enable underlay-agent.service >/dev/null 2>&1 || true
+    systemctl enable underlay-webcam.service >/dev/null 2>&1 || true
+}
+
+post_upgrade() {
+    if (( $(vercmp "$2" 0.1.0-16) < 0 )); then
+        systemctl enable underlay-webcam.service >/dev/null 2>&1 || true
+    fi
 }

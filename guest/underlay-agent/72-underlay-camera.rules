@@ -1,0 +1,3 @@
+# PipeWire keeps the capabilities from its first probe. Delay user access
+# until the receiver has attached a producer and v4l_id reports capture.
+ACTION=="add|change", SUBSYSTEM=="video4linux", ATTR{name}=="Underlay Camera", ENV{ID_V4L_CAPABILITIES}!="*:capture:*", MODE:="0600", TAG-="uaccess"
