@@ -23,13 +23,21 @@ final class KeyTap {
         self.chord = chord
     }
 
-    /// Whether the app may tap keys. Asks the user once (System Settings,
-    /// Privacy & Security, Accessibility) and remembers having asked.
+    /// Whether the app may tap keys. Without the permission it asks (System
+    /// Settings, Privacy & Security, Accessibility), once for each version
+    /// of the app: an update can lose a permission that was given, when its
+    /// signature is not the earlier one's, and macOS says nothing of it.
+    /// Having asked once ever would leave that update without its keys and
+    /// with the earlier entry still in the list, switched on.
     static func allowed() -> Bool {
-        let asked = UserDefaults.standard.bool(forKey: "askedAccessibility")
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: !asked] as CFDictionary
-        UserDefaults.standard.set(true, forKey: "askedAccessibility")
-        return AXIsProcessTrustedWithOptions(options)
+        if AXIsProcessTrusted() { return true }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: "askedAccessibilityVersion") != version {
+            defaults.set(version, forKey: "askedAccessibilityVersion")
+            Permissions.askKeys()
+        }
+        return AXIsProcessTrusted()
     }
 
     /// Installs the tap on the main run loop. False if macOS refused it.
