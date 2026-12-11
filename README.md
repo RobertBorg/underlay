@@ -71,3 +71,10 @@ S suspends, R restarts. Holding the three alone shows the list.
 | [DESIGN.md](docs/DESIGN.md) | The choices with a real alternative, and why they went as they did |
 | [SECURITY.md](docs/SECURITY.md) | What the guest can make the host do, and what the host gives it |
 | [PATCHES.md](docs/PATCHES.md) | The patches carried on libkrun, virglrenderer, Mesa and the kernel |
+
+## Licence
+
+Underlay is under the GNU General Public License, version 3
+([LICENSE](LICENSE)). The patch series are changes to other projects and
+stay under those projects' licences: `patches/libkrun` Apache-2.0,
+`patches/mesa` and `patches/virglrenderer` MIT, `guest/kernel` GPL-2.0.
