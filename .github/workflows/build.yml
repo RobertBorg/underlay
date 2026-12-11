@@ -20,9 +20,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: kept
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/guest/kernel
           key: kernel-${{ hashFiles('guest/kernel/**') }}
@@ -33,7 +33,7 @@ jobs:
           sudo guest/build.sh container
           sudo docker run --rm -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh kernel
           sudo chown -R "$(id -u)" target/guest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel
           path: target/guest/kernel/linux-underlay-[0-9]*.pkg.tar.*
@@ -44,8 +44,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: kernel
           path: target/guest/kernel
@@ -53,7 +53,7 @@ jobs:
       # container's own packages move on meanwhile: a new builder is made
       # when something of ours changes.
       - id: kept
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             target/guest/pkgs
@@ -66,7 +66,7 @@ jobs:
           sudo guest/build.sh container
           sudo docker run --rm -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh packages
           sudo chown -R "$(id -u)" target/guest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: guest
           path: |
@@ -80,7 +80,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The system
         run: sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; rustc --version
       - name: Tools
@@ -88,14 +88,14 @@ jobs:
       # The finished libraries only. A build tree holds the paths of the
       # machine that configured it, and the next runner is not that machine.
       - id: vendor
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/vendor/prefix
           key: libraries-${{ runner.os }}-${{ hashFiles('vendor/build.sh', 'patches/**') }}
       - name: Libraries
         if: steps.vendor.outputs.cache-hit != 'true'
         run: vendor/build.sh
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -106,7 +106,7 @@ jobs:
             host-${{ runner.os }}-
       - name: underlayd and the app
         run: dist/dev-build.sh
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: guest
           path: target/guest
@@ -159,7 +159,7 @@ jobs:
           fi
           cd "$GITHUB_WORKSPACE" && hdiutil detach target/mnt
           exit $fail
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Underlay
           path: target/Underlay.dmg
