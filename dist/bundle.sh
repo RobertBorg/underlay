@@ -210,7 +210,7 @@ fi
 sign=(-s "${SIGN_IDENTITY:--}" -f)
 [ -n "${SIGN_KEYCHAIN:-}" ] && sign+=(--keychain "$SIGN_KEYCHAIN")
 for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy" "$c/Helpers/underlay"; do
-    codesign "${sign[@]}" "$f" 2>/dev/null
+    codesign "${sign[@]}" "$f"
 done
 codesign "${sign[@]}" --entitlements "$root/dist/underlayd.entitlements" "$c/Helpers/underlayd"
 codesign "${sign[@]}" "$app"

@@ -127,6 +127,9 @@ jobs:
           security unlock-keychain -p "$pass" "$kc"
           security import "$RUNNER_TEMP/sign.p12" -k "$kc" -P "$SIGN_P12_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$kc" >/dev/null
+          # codesign looks an identity up through the search list, even
+          # when it is told which keychain.
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/sign.p12"
           id=$(security find-identity -p codesigning "$kc" | sed -n 's/^ *1) \([0-9A-F]*\) .*/\1/p')
           [ -n "$id" ] || { echo "no signing identity in the certificate"; exit 1; }
