@@ -1,80 +1,123 @@
-# Underlay
+<p align="center">
+  <img src="site/media/icon.png" width="128" alt="">
+</p>
 
-Arch Linux ARM on an Apple silicon Mac, full screen, at the speed of the
-machine. macOS stays underneath for the drivers, the GPU and power
-management; while Underlay is in front the Mac is a Linux laptop.
+<h1 align="center">Underlay</h1>
 
-It is three parts:
+<p align="center">
+  Arch Linux on an Apple silicon Mac, full screen, as a single Mac app.
+</p>
 
-- **The app** (Swift, `host/`) owns the screens, the keyboard and
-  trackpad, and the Mac's hardware.
-- **`underlayd`** (Rust, `crates/underlayd`) is a VMM on
-  [libkrun](https://github.com/containers/libkrun) that turns each of
-  those into a virtio device.
-- **The guest** is stock Arch Linux ARM with our kernel and two small
-  packages. It updates with pacman like any Arch machine, and offers what
-  any Linux laptop does (a battery in UPower, a touchpad in libinput, a
-  suspend in logind), so any desktop runs on it unchanged.
+Underlay runs stock Arch Linux ARM in a virtual machine and gives it the
+whole display, the keyboard and the trackpad. Linux renders on the Mac's
+GPU at the panel's refresh rate. macOS keeps running underneath and
+provides the drivers, the GPU and power management, and it is one
+keystroke away.
 
-## What it does
+There is nothing to install besides the app. On first launch Underlay
+asks for a Linux account and a desktop, downloads Arch Linux ARM from its
+mirrors, builds the disk and boots it.
 
-| | |
+## Features
+
+| Area | What Underlay provides |
 |---|---|
-| Display | A Wayland desktop at the panel's 120 Hz, paced by the Mac's vsync; every pixel, the rows beside the notch included; external displays |
-| GPU | Vulkan 1.4 through Venus on the Mac's GPU, GL 4.6 through Zink |
-| Input | Every key, system shortcuts included; the trackpad raw, as a multitouch touchpad; media keys |
-| Boot | A login prompt in under a second, by EFI and systemd-boot from the guest's own disk |
-| Hardware | Sound and the microphone, the network, the battery, the lid and sleep, the clock and time zone |
-| Disk | A sparse file that grows; LUKS, opened by the Mac's keychain after Touch ID or by a passphrase |
-| Files | The Mac's folders in Linux under `/mnt/mac`, cached by the guest |
-| Clipboard | One clipboard, text and pictures, crossing when you do |
-| Network | A server started in Linux answers at `localhost` on the Mac |
-| Commands | `underlay CMD` in the Mac's terminal runs in Linux; `mac-open` in Linux opens an address, a shared file or a Mac application |
-| Desktop | The Mac's applications in Linux's launcher; Linux's notifications on the Mac; the Mac's player as an MPRIS player; Touch ID for `sudo` and polkit |
-| Machines | Several Linux installations, one running at a time; the first run offers KDE Plasma, Hyprland, GNOME or a bare console |
+| Display | A Wayland desktop at the panel's native resolution and 120 Hz, paced by the Mac's vsync. External displays are supported. |
+| Graphics | Vulkan 1.4 on the Mac's GPU through Venus and KosmicKrisp, and OpenGL 4.6 through Zink. |
+| Input | Every key reaches Linux, including system shortcuts and media keys. The trackpad is passed through as a multitouch touchpad, so scrolling, tapping and gestures are handled by libinput. |
+| Boot | A login prompt in under a second. The guest boots by EFI and systemd-boot from its own disk. |
+| Hardware | Sound, the microphone, networking, the battery, the lid, sleep, the clock and the time zone. |
+| Storage | A sparse disk image that grows on demand, with optional LUKS encryption unlocked by the Mac's keychain after Touch ID, or by a passphrase. |
+| Shared folders | Selected Mac folders appear in Linux under `/mnt/mac`. |
+| Clipboard | One clipboard for text and images, synchronised when switching between Linux and macOS. |
+| Networking | A server that listens in Linux is reachable at `localhost` on the Mac. |
+| Command line | `underlay CMD` runs a command in Linux from the Mac's terminal. `mac-open` in Linux opens a URL, a shared file or a Mac application. |
+| Desktop integration | Mac applications in the Linux launcher, Linux notifications on the Mac, the Mac's media player exposed over MPRIS, and Touch ID for `sudo` and polkit. |
+| Machines | Several independent Linux installations, one running at a time. The first run offers KDE Plasma, Hyprland, GNOME or a plain console. |
 
-Not there: the camera, hardware video decoding, Touch ID on a lock
-screen, and a notarized release.
+### Known limitations
 
-## Building
+- The camera is not available in Linux.
+- Video decoding is not hardware accelerated.
+- Touch ID does not unlock Linux screen lockers.
 
-On an Apple silicon Mac with macOS 26 or later, Xcode's tools, Rust and Homebrew's `meson
-ninja pkgconf llvm lld libepoxy vulkan-loader vulkan-headers glslang`:
+## Requirements
+
+- A Mac with Apple silicon
+- macOS 26 or later
+- A network connection for the first run, which downloads between 1 and 3 GB
+  depending on the desktop chosen
+
+## Installation
+
+1. Download `Underlay.dmg` from the
+   [latest release](https://github.com/seg6/underlay/releases/latest).
+2. Drag Underlay to the Applications folder and open it.
+3. On the first launch, open System Settings, go to Privacy & Security and
+   choose Open Anyway.
+4. Follow the first-run window. Setup takes a few minutes, most of it
+   downloading packages.
+
+## Usage
+
+Every key goes to Linux. Underlay reserves a small set of chords that use
+Control-Option-Command:
+
+| Shortcut | Action |
+|---|---|
+| ⌃⌥⌘H | Switch to macOS. Open Underlay again to return to Linux. |
+| ⌃⌥⌘, | Open Underlay's settings |
+| ⌃⌥⌘S | Suspend Linux and switch to macOS |
+| ⌃⌥⌘R | Restart Linux |
+| ⌃⌥⌘Q | Shut Linux down and quit |
+| ⌃⌥⌘F | Show or hide the frame rate overlay |
+
+Holding Control-Option-Command shows this list on screen.
+
+From the Mac's terminal, once the command-line tool is installed from
+the settings window:
 
 ```sh
-vendor/build.sh       # libkrun, virglrenderer and KosmicKrisp, patched
-dist/dev-build.sh     # underlayd and the app
+underlay                  # a login shell in Linux
+underlay make -j8         # run one command; the exit status is the command's
+tar c . | underlay tar x  # pipes work in both directions
 ```
 
-The guest's kernel and packages build on Arch Linux ARM (`makepkg` in
-`guest/kernel`, `guest/underlay-agent`, `guest/underlay-guest`), and
-`guest/image/make-builder.sh` makes the image builder there. With those:
+The guest is an ordinary Arch Linux installation. It is updated with
+`pacman -Syu`, kernel included.
+
+## Building from source
+
+Building needs Xcode's command-line tools, Rust and a few Homebrew
+packages on the Mac, and an Arch Linux ARM machine for the guest kernel
+and packages. [docs/building.md](docs/building.md) has the full
+instructions.
 
 ```sh
-dist/bundle.sh -k Image -b builder.img -p pkgs    # target/Underlay.app
-dist/dmg.sh                                       # target/Underlay.dmg
+vendor/build.sh     # libkrun, virglrenderer and KosmicKrisp with this project's patches
+dist/dev-build.sh   # underlayd and the app
 ```
 
-[development.md](docs/development.md) has the details.
+## Documentation
 
-## Keys
-
-Every key goes to Linux. The app keeps Ctrl-Option-Command chords: Q
-shuts Linux down and quits, H leaves for macOS, comma opens the settings,
-S suspends, R restarts. Holding the three alone shows the list.
-
-## Documents
-
-| Document | What it holds |
+| Document | Contents |
 |---|---|
-| [development.md](docs/development.md) | Layout, building, how each part works, the measurement harness |
-| [DESIGN.md](docs/DESIGN.md) | The choices with a real alternative, and why they went as they did |
-| [SECURITY.md](docs/SECURITY.md) | What the guest can make the host do, and what the host gives it |
-| [PATCHES.md](docs/PATCHES.md) | The patches carried on libkrun, virglrenderer, Mesa and the kernel |
+| [Architecture](docs/architecture.md) | The components, the repository layout and how each subsystem works |
+| [Building](docs/building.md) | Building the host, the guest packages, the disk image and the app bundle |
+| [Design decisions](docs/design.md) | The significant technical choices and the alternatives that were considered |
+| [Security](docs/security.md) | The trust boundary between the guest and the host |
+| [Patches](docs/patches.md) | The patches carried on libkrun, virglrenderer, Mesa and the Linux kernel |
+| [Benchmarking](docs/benchmarking.md) | The measurement harness and its suites |
 
 ## Licence
 
-Underlay is under the GNU General Public License, version 3
-([LICENSE](LICENSE)). The patch series are changes to other projects and
-stay under those projects' licences: `patches/libkrun` Apache-2.0,
-`patches/mesa` and `patches/virglrenderer` MIT, `guest/kernel` GPL-2.0.
+Underlay is licensed under the GNU General Public License, version 3. See
+[LICENSE](LICENSE).
+
+The patch series modify other projects and remain under those projects'
+licences: `patches/libkrun` is Apache-2.0, `patches/mesa` and
+`patches/virglrenderer` are MIT, and the kernel patches in `guest/kernel`
+are GPL-2.0.
+
+Underlay is an independent project. It is not affiliated with Arch Linux,
+Arch Linux ARM or Apple.
