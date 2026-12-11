@@ -1,0 +1,242 @@
+From 7cf2be03b6871d20735b76e6427084b81c65d70b Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Fri, 11 Dec 2026 02:26:03 +0100
+Subject: [PATCH] fs: one owner for a simplified share, so the guest can cache
+
+Under the simplified semantics a file is owned by whoever in the guest
+asks, so no attribute may be cached and every open, stat and close goes to
+the VMM several times over. krun_set_virtiofs_simplified_owner gives every
+file one owner instead; attributes are then good for a second.
+
+With it, on macOS: an open tells the guest to keep the pages it has of a
+file that is as it was at the last open, and flush, which has nothing to do
+here, says so once and is not asked again.
+---
+ include/libkrun.h                             |  7 ++
+ src/devices/src/virtio/fs/device.rs           | 14 ++-
+ .../src/virtio/fs/macos/passthrough.rs        | 94 +++++++++++++------
+ src/libkrun/src/lib.rs                        |  9 ++
+ 4 files changed, 92 insertions(+), 32 deletions(-)
+
+diff --git a/include/libkrun.h b/include/libkrun.h
+index e6d44ba..813a9dd 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -382,6 +382,13 @@ int32_t krun_add_virtiofs3(uint32_t ctx_id,
+  * Returns:
+  *  Zero on success or a negative error number on failure.
+  */
++/**
++ * Gives every file of a virtio-fs share with the simplified semantics one owner, in place of
++ * whoever in the guest looks at it, which lets the guest cache attributes. macOS only. Call
++ * before adding the shares.
++ */
++int32_t krun_set_virtiofs_simplified_owner(uint32_t uid, uint32_t gid);
++
+ int32_t krun_add_virtiofs4(uint32_t ctx_id, const char *c_tag,
+                            const char *c_path, uint64_t shm_size,
+                            bool read_only, uint32_t semantics);
+diff --git a/src/devices/src/virtio/fs/device.rs b/src/devices/src/virtio/fs/device.rs
+index ae504cd..b1d9ba3 100644
+--- a/src/devices/src/virtio/fs/device.rs
++++ b/src/devices/src/virtio/fs/device.rs
+@@ -77,8 +77,18 @@ impl Fs {
+         config.num_request_queues = 1;
+ 
+         let attr_timeout = if matches!(semantics, PermissionSemantics::LinuxSimplified) {
+-            // As uid/gid are context-dependent, attributes can't be cached.
+-            Duration::from_secs(0)
++            #[cfg(target_os = "macos")]
++            let one_owner = passthrough::simplified_owner().is_some();
++            #[cfg(not(target_os = "macos"))]
++            let one_owner = false;
++            if one_owner {
++                // One owner for every file, so attributes can be cached. Not for long: the host
++                // changes these files too, and the guest hears of it only by asking.
++                Duration::from_secs(1)
++            } else {
++                // As uid/gid are context-dependent, attributes can't be cached.
++                Duration::from_secs(0)
++            }
+         } else {
+             // The value defined as default in virtio-fs.
+             Duration::from_secs(5)
+diff --git a/src/devices/src/virtio/fs/macos/passthrough.rs b/src/devices/src/virtio/fs/macos/passthrough.rs
+index 0588e5d..883f1de 100644
+--- a/src/devices/src/virtio/fs/macos/passthrough.rs
++++ b/src/devices/src/virtio/fs/macos/passthrough.rs
+@@ -56,6 +56,28 @@ struct InodeData {
+     dev: i32,
+     refcount: AtomicU64,
+     unlinked_fd: AtomicI64,
++    // What the file was when the guest last opened it (size, times of change): unchanged at the
++    // next open, the pages the guest kept of it are still the file's.
++    stamp: Mutex<Option<[i64; 5]>>,
++}
++
++/// The owner every file has under `LinuxSimplified`, if one was set: uid in the high half, gid in
++/// the low. Unset, each file is owned by whoever asks, and so no attribute can be cached.
++static SIMPLIFIED_OWNER: AtomicU64 = AtomicU64::new(u64::MAX);
++
++/// Gives every file of a `LinuxSimplified` share one owner, whoever looks at it. With that the
++/// guest may cache attributes, which saves a round trip through the VMM for most of what a
++/// program does with a file. Set it before any share is added.
++pub fn set_simplified_owner(uid: u32, gid: u32) {
++    SIMPLIFIED_OWNER.store(((uid as u64) << 32) | gid as u64, Ordering::Relaxed);
++}
++
++/// The owner set with `set_simplified_owner`.
++pub fn simplified_owner() -> Option<(u32, u32)> {
++    match SIMPLIFIED_OWNER.load(Ordering::Relaxed) {
++        u64::MAX => None,
++        v => Some(((v >> 32) as u32, v as u32)),
++    }
+ }
+ 
+ enum InodeHandle {
+@@ -433,8 +455,9 @@ fn fstat(
+                     stat_xattr_common(&mut st, uid, gid, mode)
+                 }
+                 PermissionSemantics::LinuxSimplified => {
+-                    st.st_uid = ctx.uid;
+-                    st.st_gid = ctx.gid;
++                    let (uid, gid) = simplified_owner().unwrap_or((ctx.uid, ctx.gid));
++                    st.st_uid = uid;
++                    st.st_gid = gid;
+                     Ok(st)
+                 }
+             }
+@@ -467,8 +490,9 @@ fn lstat(
+                     stat_xattr_common(&mut st, uid, gid, mode)
+                 }
+                 PermissionSemantics::LinuxSimplified => {
+-                    st.st_uid = ctx.uid;
+-                    st.st_gid = ctx.gid;
++                    let (uid, gid) = simplified_owner().unwrap_or((ctx.uid, ctx.gid));
++                    st.st_uid = uid;
++                    st.st_gid = gid;
+                     Ok(st)
+                 }
+             }
+@@ -889,6 +913,30 @@ impl PassthroughFs {
+             }
+         }
+ 
++        // Without KEEP_CACHE the guest drops the pages it has of a file each time the file is
++        // opened and reads them again. It may keep them if the file is as it was at the last
++        // open; one changed since, by the guest or on the host, is read afresh.
++        let unchanged = flags & (libc::O_DIRECTORY | libc::O_TRUNC) == 0 && {
++            let mut st = MaybeUninit::<bindings::stat64>::zeroed();
++            // Safe because the kernel only writes to `st` and the return value is checked.
++            let res = unsafe { libc::fstat(file.read().unwrap().as_raw_fd(), st.as_mut_ptr()) };
++            res == 0 && {
++                // Safe because fstat succeeded, so the struct is initialized.
++                let st = unsafe { st.assume_init() };
++                let now = [
++                    st.st_size,
++                    st.st_mtime,
++                    st.st_mtime_nsec,
++                    st.st_ctime,
++                    st.st_ctime_nsec,
++                ];
++                match self.inodes.read().unwrap().get(&inode) {
++                    Some(data) => data.stamp.lock().unwrap().replace(now) == Some(now),
++                    None => false,
++                }
++            }
++        };
++
+         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
+         let data = HandleData {
+             inode,
+@@ -899,6 +947,9 @@ impl PassthroughFs {
+         self.handles.write().unwrap().insert(handle, Arc::new(data));
+ 
+         let mut opts = OpenOptions::empty();
++        if unchanged && matches!(self.cfg.cache_policy, CachePolicy::Auto) {
++            opts |= OpenOptions::KEEP_CACHE;
++        }
+         match self.cfg.cache_policy {
+             // We only set the direct I/O option on files.
+             CachePolicy::Never => opts.set(OpenOptions::DIRECT_IO, flags & libc::O_DIRECTORY == 0),
+@@ -1376,6 +1427,7 @@ impl FileSystem for PassthroughFs {
+                 dev: st.st_dev,
+                 refcount: AtomicU64::new(2),
+                 unlinked_fd: AtomicI64::new(-1),
++                stamp: Mutex::new(None),
+             }),
+         );
+ 
+@@ -1477,6 +1529,7 @@ impl FileSystem for PassthroughFs {
+                     dev: st.st_dev,
+                     refcount: AtomicU64::new(1),
+                     unlinked_fd: AtomicI64::new(-1),
++                    stamp: Mutex::new(None),
+                 }),
+             );
+ 
+@@ -2236,34 +2289,15 @@ impl FileSystem for PassthroughFs {
+     fn flush(
+         &self,
+         _ctx: Context,
+-        inode: Inode,
+-        handle: Handle,
++        _inode: Inode,
++        _handle: Handle,
+         _lock_owner: u64,
+     ) -> io::Result<()> {
+-        let data = self
+-            .handles
+-            .read()
+-            .unwrap()
+-            .get(&handle)
+-            .filter(|hd| hd.inode == inode)
+-            .cloned()
+-            .ok_or_else(ebadf)?;
+-
+-        // Since this method is called whenever an fd is closed in the client, we can emulate that
+-        // behavior by doing the same thing (dup-ing the fd and then immediately closing it). Safe
+-        // because this doesn't modify any memory and we check the return values.
+-        unsafe {
+-            let newfd = libc::dup(data.file.write().unwrap().as_raw_fd());
+-            if newfd < 0 {
+-                return Err(linux_error(io::Error::last_os_error()));
+-            }
+-
+-            if libc::close(newfd) < 0 {
+-                Err(linux_error(io::Error::last_os_error()))
+-            } else {
+-                Ok(())
+-            }
+-        }
++        // A flush is for what closing a descriptor does on the host: giving up its POSIX locks,
++        // and hearing of a write that failed late. No lock is ever taken here on the guest's
++        // behalf, and a local file system has no late failure to tell of, so there is nothing to
++        // do; saying so once spares the guest a round trip at every close from then on.
++        Err(linux_error(io::Error::from_raw_os_error(libc::ENOSYS)))
+     }
+ 
+     fn fsync(
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index 6faf67c..c972c64 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -676,6 +676,15 @@ pub unsafe extern "C" fn krun_add_virtiofs3(
+     krun_add_virtiofs4(ctx_id, c_tag, c_path, shm_size, read_only, 0)
+ }
+ 
++/// Gives every file of a share with the simplified semantics one owner, in place of whoever
++/// looks at it, which lets the guest cache attributes. Call before adding the shares.
++#[unsafe(no_mangle)]
++#[cfg(all(target_os = "macos", not(any(feature = "tee", feature = "aws-nitro"))))]
++pub extern "C" fn krun_set_virtiofs_simplified_owner(uid: u32, gid: u32) -> i32 {
++    devices::virtio::fs::passthrough::set_simplified_owner(uid, gid);
++    KRUN_SUCCESS
++}
++
+ #[allow(clippy::missing_safety_doc)]
+ #[unsafe(no_mangle)]
+ #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
+-- 
+2.56.1
+

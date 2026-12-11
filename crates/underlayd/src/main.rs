@@ -72,6 +72,10 @@ struct Args {
     /// Shares a host directory as virtiofs: TAG=PATH.
     #[arg(long = "share")]
     shares: Vec<String>,
+    /// The user and group every file in a shared folder belongs to in the
+    /// guest: UID:GID.
+    #[arg(long, value_name = "UID:GID", default_value = "1000:1000", value_parser = parse_owner)]
+    share_owner: (u32, u32),
     /// Shares a host directory as virtiofs that the guest cannot write:
     /// TAG=PATH. The app shares its package repository this way.
     #[arg(long = "share-ro")]
@@ -184,6 +188,11 @@ fn lock_disk(path: &Path) -> Result<()> {
     }
     std::mem::forget(file);
     Ok(())
+}
+
+fn parse_owner(s: &str) -> Result<(u32, u32), String> {
+    let (uid, gid) = s.split_once(':').ok_or("not UID:GID")?;
+    Ok((uid.parse().map_err(|_| "not a user number")?, gid.parse().map_err(|_| "not a group number")?))
 }
 
 fn main() -> Result<()> {
@@ -352,15 +361,20 @@ fn main() -> Result<()> {
         };
     }
     let shares = args.shares.iter().map(|s| (s, false));
+    // A Mac folder's files belong to the Mac's user, whose ids mean nothing
+    // in the guest. There they all have one owner, the guest's first
+    // account unless told otherwise: with one owner, not whoever asks, the
+    // guest can cache what it learns of a file, which is most of what
+    // makes a shared folder quick.
+    let (uid, gid) = args.share_owner;
+    unsafe { k("krun_set_virtiofs_simplified_owner", krun::krun_set_virtiofs_simplified_owner(uid, gid))? };
     for (share, read_only) in shares.chain(args.shares_ro.iter().map(|s| (s, true))) {
         let (tag, path) = share
             .split_once('=')
             .with_context(|| format!("--share {share:?} is not TAG=PATH"))?;
         let (tag, path) = (CString::new(tag)?, cstr(Path::new(path))?);
-        // A Mac folder's files belong to the Mac's user, whose ids mean
-        // nothing in the guest: with the simplified semantics every file is
-        // owned by whoever looks at it, so the guest's user can write where
-        // the Mac's can, and nothing is recorded in extended attributes.
+        // The simplified semantics: the guest's users can write where the
+        // Mac's can, and nothing is recorded in extended attributes.
         unsafe {
             k(
                 "krun_add_virtiofs4",

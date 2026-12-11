@@ -2,7 +2,7 @@
 # Mounts the Mac's folders the app shares: every virtio-fs tag named
 # mac-NAME at /mnt/mac/NAME. The app decides which folders and whether a
 # guest may write to them (its settings, Sharing); files there belong to
-# whoever reads them. The set is fixed for a boot.
+# the first account (uid 1000). The set is fixed for a boot.
 set -u
 for tag in /sys/fs/virtiofs/*/tag; do
     [ -r "$tag" ] || continue

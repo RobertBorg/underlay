@@ -203,6 +203,7 @@ unsafe extern "C" {
         features: u32,
         flags: u32,
     ) -> i32;
+    pub fn krun_set_virtiofs_simplified_owner(uid: u32, gid: u32) -> i32;
     pub fn krun_add_virtiofs4(
         ctx: u32,
         tag: *const c_char,

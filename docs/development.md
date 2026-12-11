@@ -177,10 +177,26 @@ The settings' Sharing tab (and the first run) picks folders of the Mac's
 for the guest; each becomes a virtio-fs device tagged `mac-NAME`, and
 underlay-guest's `underlay-shares.service` mounts every such tag at
 `/mnt/mac/NAME` at boot. The set is fixed for a boot. Shares use
-libkrun's simplified permissions: a file belongs to whoever looks at it
-and has the modes it has on the Mac, so the guest's user writes where the
-Mac's user can and nothing about Linux ownership is kept in extended
-attributes. A share can be read-only.
+libkrun's simplified permissions: a file has the modes it has on the Mac
+and nothing about Linux ownership is kept in extended attributes; any
+guest user can do with it what the Mac's user can. A share can be
+read-only.
+
+Every file there has one owner in the guest, uid and gid 1000 (the first
+account; `underlayd --share-owner UID:GID`). Stock libkrun says a file is
+owned by whoever asks, and so can let the guest cache no attribute: each
+open, stat and close then crosses to the VMM several times, about 28 µs a
+crossing. Our patch (`patches/libkrun/0017`) gives one owner, lets
+attributes stand for a second, tells the guest to keep its cached pages of
+a file that is unchanged since it last opened it, and drops the flush at
+each close. Measured in the dev VM, before and after: open, read and
+close of a small file 205 µs to 66; `find` over 5000 files again 300 ms
+to 7; `git status` there 78 ms to 1; creating 5000 files 1.35 s to 0.84.
+Large files were never the cost (about 2 GB/s written, 4 GB/s read). The
+price is that a change made on the Mac can take up to a second to show in
+Linux. What is left is the open and the release, one crossing each;
+FUSE's open-less mode would end those, and needs care over truncation
+and append to be right.
 
 The figures (`Stutter.swift`): frames shown in the last second and frames
 the guest drew, a bar a frame for the last three seconds against the

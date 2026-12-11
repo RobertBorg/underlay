@@ -397,7 +397,7 @@ private struct SharingTab: View {
             } header: {
                 Text("Folders")
             } footer: {
-                Text("Files in a shared folder belong to whoever opens them in Linux. macOS may ask before Linux first reads Desktop, Documents or Downloads.")
+                Text("Files in a shared folder belong to your account in Linux, and anyone there can use them as you can on the Mac. macOS may ask before Linux first reads Desktop, Documents or Downloads.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section("Clipboard") {
