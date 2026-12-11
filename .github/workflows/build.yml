@@ -85,19 +85,21 @@ jobs:
         run: sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; rustc --version
       - name: Tools
         run: brew install meson ninja pkgconf llvm lld libepoxy vulkan-loader vulkan-headers glslang spirv-tools spirv-headers spirv-llvm-translator libclc lua zstd go
-      - uses: actions/cache@v4
+      # The finished libraries only. A build tree holds the paths of the
+      # machine that configured it, and the next runner is not that machine.
+      - id: vendor
+        uses: actions/cache@v4
         with:
-          path: target/vendor
-          key: vendor-${{ runner.os }}-${{ hashFiles('vendor/build.sh', 'patches/**') }}
+          path: target/vendor/prefix
+          key: libraries-${{ runner.os }}-${{ hashFiles('vendor/build.sh', 'patches/**') }}
       - name: Libraries
+        if: steps.vendor.outputs.cache-hit != 'true'
         run: vendor/build.sh
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target/release
-            host/.build
           key: host-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'host/Package.resolved') }}-${{ github.sha }}
           restore-keys: |
             host-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'host/Package.resolved') }}-
