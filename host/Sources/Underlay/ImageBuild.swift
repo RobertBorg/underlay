@@ -129,7 +129,11 @@ enum ImageBuild {
                         "--disk", dst.path, "--net", sock.path, "--share", "image=\(work.appendingPathComponent("share").path)",
                         "--console", console.path, "--cpus", String(min(4, Bundled.cpus)), "--memory", "4096"]
         vm.standardOutput = FileHandle.nullDevice
-        vm.standardError = FileHandle.nullDevice
+        // What underlayd says for itself, for when it stops before the
+        // installer has a console to write to.
+        let errors = work.appendingPathComponent("underlayd.err")
+        fm.createFile(atPath: errors.path, contents: nil)
+        vm.standardError = (try? FileHandle(forWritingTo: errors)) ?? FileHandle.nullDevice
         try vm.run()
         lock.lock()
         children = [vm, gvproxy]
@@ -164,8 +168,25 @@ enum ImageBuild {
         }
         let lines = said(read())
         guard lines.contains("done") else {
-            let why = lines.last { $0.hasPrefix("FAILED: ") }.map { String($0.dropFirst("FAILED: ".count)) }
-            throw failure(why ?? "the installer stopped early; see \(console.path)")
+            if let why = lines.last(where: { $0.hasPrefix("FAILED: ") }) {
+                throw failure(String(why.dropFirst("FAILED: ".count)))
+            }
+            // underlayd's own words go into the log beside the console's,
+            // so the file named is there and says why.
+            let own = (try? String(contentsOf: errors, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let how = vm.terminationReason == .uncaughtSignal
+                ? "underlayd was stopped by signal \(vm.terminationStatus)"
+                : "underlayd left with status \(vm.terminationStatus)"
+            let note = "\n--- \(how)\n\(own)\n"
+            if let h = try? FileHandle(forWritingTo: console) {
+                h.seekToEndOfFile()
+                h.write(Data(note.utf8))
+                try? h.close()
+            } else {
+                try? Data(note.utf8).write(to: console)
+            }
+            let last = own.components(separatedBy: "\n").last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            throw failure("the installer stopped early (\(last ?? how)); see \(console.path)")
         }
     }
 
