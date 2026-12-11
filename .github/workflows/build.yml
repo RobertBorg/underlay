@@ -82,9 +82,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: The system
-        run: sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; rustc --version; go version
+        run: sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; rustc --version
       - name: Tools
-        run: brew install meson ninja pkgconf llvm lld libepoxy vulkan-loader vulkan-headers glslang spirv-tools zstd
+        run: brew install meson ninja pkgconf llvm lld libepoxy vulkan-loader vulkan-headers glslang spirv-tools zstd go
       - uses: actions/cache@v4
         with:
           path: target/vendor
