@@ -1,31 +1,28 @@
-# Decisions
+# Design
 
-One entry per choice that had a real alternative: the context, the
-options, the numbers where there are any, the choice, and what would make
-it worth revisiting. Newest last.
+The choices that shaped Underlay where there was a real alternative: the
+options, the figures where there are any, what was chosen, and what would
+make it worth choosing again.
 
-## 1. One Rust workspace; other toolchains get a directory each
-
-*2026-12-09*
+## One Rust workspace; other toolchains get a directory each
 
 The three parts build with different toolchains for different systems.
 The tree could be split by component (`host/`, `vmm/`, `guest/`,
 `bench/`) or by toolchain.
 
 Rust goes in `crates/` whatever side it runs on (the VMM, the bench, the
-guest agent and probe, and a shared protocol crate), under one workspace
+command for the Mac's terminal, the guest agent, and a shared protocol
+crate), under one workspace
 with shared dependency versions and lints, so one `Cargo.lock` pins what
 the host and guest agree on. Code built by other toolchains keeps a
-directory of its own: `host/` (Swift), `guest/` (a kernel module, a
-libfprint driver in C, the image definition), `dist/` (packaging).
+directory of its own: `host/` (Swift), `guest/` (the kernel's recipe, the
+guest's packages, the image builder), `dist/` (packaging).
 Benchmark results are not committed.
 
 Revisit if the guest crates' Linux-only dependencies make the workspace
 awkward to check on the Mac.
 
-## 2. The harness reads `top` and `powermetrics`, not private frameworks
-
-*2026-12-09*
+## The harness reads `top` and `powermetrics`, not private frameworks
 
 Per-process CPU and idle wakeups come from `top -l -d` (deltas once a
 second, no root). Package power and the kernel's own wakeup counts come
@@ -38,9 +35,7 @@ A run without powermetrics is kept and marked unofficial. Revisit if
 spawning `top` with every process listed costs enough to show in the
 baseline (it is about 1% of one core in the smoke runs).
 
-## 3. The platform stops at standard Linux interfaces; the shell is not in scope
-
-*2026-12-09*
+## The platform stops at standard Linux interfaces; the shell is not in scope
 
 A desktop shell is something installed on top of the guest. Building
 shell-specific overrides here would tie the platform to one shell and
@@ -52,23 +47,20 @@ here names a shell:
 - battery and mains through `power_supply` (UPower reads it), the panel
   through `/sys/class/backlight`, the keyboard light through `leds`, the
   lid through `SW_LID`, ambient light through IIO;
-- Touch ID through fprintd, so every PAM service has it: `sudo`,
-  `polkit-1`, and any locker (swaylock is the reference);
-- what Linux has no standard device for, the notch rect and the host's
-  Wi-Fi and Bluetooth, from `underlay-agent` over a D-Bus service,
-  `org.underlay.Host`, documented for whichever shell wants it.
+- Touch ID through PAM, ahead of the password in `sudo` and `polkit-1`;
+- notifications and the Mac's player through the session bus's own
+  interfaces (`org.freedesktop.Notifications`, MPRIS), the Mac's
+  applications as desktop entries;
+- what Linux has no standard device for, the notch's rectangle, from
+  `underlay-agent` over a D-Bus service, `org.underlay.Host`, for
+  whichever shell wants it.
 
-The targets change with it. `idle`, `frames` and `gpu` are measured on
-Hyprland with no shell, plus `underlay-probe` for a known static or
-animated surface. A shell's cost is measured on top as a separate number,
-reported but not gating. The Touch ID reference locker is swaylock.
+The bench measures on Hyprland with no shell; a shell's cost is its own.
 
 Revisit if a shell needs something from the host that a generic D-Bus
 property or a standard device cannot carry.
 
-## 4. Build on libkrun `stable-1.19.x`, in a fork
-
-*2026-12-09*
+## Build on libkrun `stable-1.19.x`, in a fork
 
 libkrun `main` is 2.0: a new builder API, unstable by its own README, with
 no virtio-snd, no bundled EDK2, and its dmabuf display path only reachable
@@ -77,16 +69,12 @@ input, sound and EFI pieces this project needs, though each needs work:
 the display backend copies every frame through the CPU and has no fence,
 `SET_SCANOUT_BLOB` is not handled, and sound has only a PipeWire backend.
 
-The fork tracks `stable-1.19.x` with a short patch queue (PATCHES.md).
-Fixes are offered to the stable branch and, where 2.0 has the same code,
-to `main`.
+The fork is `stable-1.19.x` with a patch queue (PATCHES.md).
 
 Revisit when 2.0 is released, or when its display API gains a handle
 type a macOS backend can present without a copy.
 
-## 5. The built-in panel and an external display are both targets from M1
-
-*2026-12-09*
+## The built-in panel and an external display are both targets
 
 The Mac is used in clamshell mode with an external monitor as often as
 with the lid open. Starting with the 120 Hz built-in panel alone would
@@ -99,13 +87,7 @@ changes, `frames` and `latency` are measured on each at its own refresh
 rate, and with the lid closed the guest's lid switch reads closed while
 logind is told to ignore it when docked.
 
-Revisit if hot-plug in the virtio-gpu path costs enough to hold back M1;
-then the external monitor goes first.
-
-
-## 6. GPU: Venus on KosmicKrisp through upstream virglrenderer, GL through Zink, LINEAR dma-bufs
-
-*2026-12-09*
+## GPU: Venus on KosmicKrisp through upstream virglrenderer, GL through Zink, LINEAR dma-bufs
 
 The guest needs Vulkan, GL for the compositor and most clients, and
 dma-buf to share buffers between clients, the compositor and the display.
@@ -138,17 +120,14 @@ overrides (GL 4.6, GLES 3.2) until KosmicKrisp has transform feedback.
 Software rendering is not a fallback anywhere.
 
 With this, Hyprland 0.57 runs at 2560×1440 on Zink/Venus/KosmicKrisp,
-a GLES client draws at 120 frames a second through the current CPU-copy
-display path, and the VMM sits at about 2% of one core with the desktop
-idle (`top`, unofficial).
+a GLES client draws at 120 frames a second, and the VMM sits at about 2%
+of one core with the desktop idle (`top`).
 
 Revisit if KosmicKrisp gains real dma-buf or modifier support, if a
 client needs input attachments on shared buffers, or if the version
 override breaks an application that relies on transform feedback.
 
-## 7. Frames reach the app as IOSurfaces over Mach; the guest's buffer is blitted once
-
-*2026-12-09*
+## Frames reach the app as IOSurfaces over Mach; the guest's buffer is blitted once
 
 The app owns the windows and `underlayd` owns the VM, so every frame
 crosses a process boundary. The guest's scanout buffer is shm that
@@ -174,9 +153,9 @@ Unix socket. `underlayd` reuses a surface only when it is not the last one
 sent and `IOSurfaceIsInUse` reports nobody showing it, so neither side
 locks.
 
-Before this the spike's CPU path, a row copy in libkrun and another into
-a `CGImage`, cost `underlayd` 111% of one core at 120 fps; now 43–56%,
-nearly all of it the guest's own rendering.
+A CPU path, a row copy in libkrun and another into a `CGImage`, costs
+`underlayd` 111% of one core at 120 fps; this one 43–56%, nearly all of
+it the guest's own rendering.
 
 Each frame carries what changed since the last one: the guest's damage,
 which survives a page flip with kernel patch 0104. `underlayd` copies only
@@ -223,9 +202,7 @@ Revisit for the zero-copy path (scanout blobs allocated as IOSurfaces) if
 the blit shows up in the `frames` suite, and for pacing: the guest's flip
 is still completed when the blit is, not when the frame is on the panel.
 
-## 8. The Mac's display paces the guest
-
-*2026-12-09*
+## The Mac's display paces the guest
 
 The guest's compositor draws when its page flip completes, and the
 virtio-gpu driver completes flips on a vblank timer of its own. That timer
@@ -235,7 +212,7 @@ suite, a boot whose phase sat near the latch point showed 97 of 120 frames
 a second, the rest replaced before any vsync showed them; a lucky boot
 showed nearly all. Nothing about it is under the host's control.
 
-Now the guest kernel (with `virtio_gpu.host_vblank=1`, patch 0101) fences
+The guest kernel (with `virtio_gpu.host_vblank=1`, patch 0101) fences
 every flush of its screen and completes the flip when the host signals the
 fence; libkrun (patch 0006) holds that fence while the display backend
 says the frame is not on the screen yet; `underlayd` lets it go on the
@@ -248,8 +225,7 @@ round trip (interrupt, flip event, compositing through Venus, the blit)
 takes about 5 ms, and it missed up to 71 vsyncs in 30 s. Releasing 2 ms
 before the vsync that shows the current frame gave 119.9 fps with no
 missed vsyncs in each run; 3 and 4 ms were no better. Both are tunable
-(`UNDERLAY_PACE_EARLY_US`, `UNDERLAY_PACE_LEAD_US`) while the `frames` and
-`latency` suites decide the final values.
+(`UNDERLAY_PACE_EARLY_US`, `UNDERLAY_PACE_LEAD_US`).
 
 A frame the app never reports is let go after 50 ms, so a hidden window
 slows the guest to 20 frames a second rather than stopping it. A guest
@@ -259,22 +235,19 @@ Revisit if the latency suite shows the extra hop costs more than it gains,
 or when the guest's round trip shortens enough that releasing at the vsync
 works.
 
-## 9. The guest is a prebuilt image of stock Arch Linux ARM, booted by EFI
+## The guest is stock Arch Linux ARM, booted by EFI
 
-*2026-12-09*
-
-The app ships a disk image rather than building one on the user's Mac.
-Arch rolls: whatever the image holds, one `pacman -Syu` makes it current,
-so a snapshot only has to boot and its age does not matter much. Building
-on first run would mean downloading and installing for minutes before
-anything shows, with more ways to fail, for no gain in freshness that the
-first update does not give anyway.
-
-The image is stock Arch Linux ARM: the official tarball, signature
+A machine's disk is stock Arch Linux ARM: the official tarball, signature
 checked, with the stock kernel replaced by ours and one settings package.
-Nothing about the desktop is chosen here. It is built inside a VM with the
-same VMM, because macOS has no ext4 or chroot, and the same builder makes
-the development image with extra packages and a key.
+Nothing about the desktop is chosen here. It is made inside a VM with the
+same VMM, because macOS has no ext4 or chroot.
+
+The app can carry a finished image or the builder alone. With the
+builder, which is the usual bundle, the first run downloads the tarball
+and makes the disk: a network and a few minutes once, for a bundle a
+quarter the size and an install that is current. With an image the first
+run needs no network, and since Arch rolls, one `pacman -Syu` makes
+whatever it holds current.
 
 It boots through libkrun's embedded EDK2 and systemd-boot from its own
 ESP, not by `underlayd` loading a kernel from the Mac. The kernel then
@@ -288,34 +261,21 @@ The disk is a sparse file with GPT, so it takes the space it uses and can
 be made larger at any time; the guest grows its root partition and
 filesystem at the next boot.
 
-Our packages come with the app for now. Updates to them through a pacman
-repository of our own are for when the app is published.
+Our packages come with the app, as a pacman repository the guest reads
+from a read-only share, so a newer app updates them with `pacman -Syu`.
 
-## 10. The guest's cursor is the Mac's cursor
-
-*2026-12-09*
+## The guest's cursor is drawn by the host
 
 A guest compositor that draws the pointer into its frames puts the whole
 frame pipeline between the mouse and what is seen: the motion goes to the
 guest, a frame is drawn, flushed and paced to the next vsync. It also
 draws a frame for every motion. With virtio-gpu's cursor plane the guest
 only says what the cursor looks like; `underlayd` sends that image to the
-app, which makes it the `NSCursor` over that display. The window server
-then draws it where the mouse is, with no delay, and the guest redraws
-nothing when the pointer moves.
+app, which draws it in a layer of its own where the guest puts it, and
+the guest redraws nothing when the pointer moves. A compositor that draws
+its own cursor still works.
 
-The guest's own cursor positions are not forwarded. The pointer the guest
-follows is the Mac's (absolute positions from the app), so the two agree;
-a guest that warps the pointer or confines it does not move the Mac's.
-A compositor that draws its own cursor still works, under a hidden Mac
-cursor.
-
-Decision 12 gives the pointer to the guest; the cursor plane drawn by the
-host stays, now placed where the guest puts it.
-
-## 11. A guest agent for what no device carries
-
-*2026-12-09*
+## A guest agent for what no device carries
 
 Two things the guest has to be told have no standard device. Shutting
 down: the power key is the only signal, and a desktop that takes it over
@@ -336,14 +296,12 @@ power key is pressed as before.
 The alternatives were a QEMU guest agent, which needs a virtio-serial
 port libkrun does not have and a protocol much larger than this, and
 nothing: NTP for the clock and the power key for shutdown, which leaves
-both problems in place. The agent is where the D-Bus service of decision
-3 will live.
+both problems in place. The agent is also where the D-Bus service
+lives, and everything else the Mac and Linux say to each other.
 
 Revisit if something the agent does gets a standard device.
 
-## 12. The guest owns the pointer
-
-*2026-12-09*
+## The guest owns the pointer
 
 The Mac's trackpad goes to the guest raw: the app turns its touches
 (`NSTouch`, indirect) into a type B multitouch touchpad the size of the
@@ -361,9 +319,7 @@ MOVE_CURSOR, forwarded by `underlayd`. That is one Core Animation commit
 after the guest's input handling, not a whole frame of the guest's
 compositor, and the guest redraws nothing when the pointer moves. When
 the app goes to the back, macOS gets the pointer back where the guest's
-cursor was. This replaces the half of decision 10 that kept the Mac's
-pointer as the guest's; the cursor plane, and drawing it on the host,
-stay.
+cursor was.
 
 Compositors that do not set the hotspot capability never see a virtio
 cursor plane (DRM hides it from them) and draw the cursor into their
@@ -373,9 +329,7 @@ the guest's evdev takes under a millisecond, measured.
 Revisit if macOS's own gestures get in the way: they cannot be taken from
 the window server by an app.
 
-## 13. Media keys go to the guest; brightness stays with macOS
-
-*2026-12-09*
+## Media keys go to the guest; brightness stays with macOS
 
 While the app is in front, the volume, mute and playback keys go to the
 guest as the XF86 keys a Linux laptop's keyboard sends, and the function
@@ -396,9 +350,7 @@ backlight to drive, and the Mac's display and keyboard are the ones that
 change. Revisit if a guest backlight device is added that forwards to the
 Mac's.
 
-## 14. The clipboard crosses when the user does
-
-*2026-12-09*
+## The clipboard crosses when the user does
 
 The Mac's pasteboard and the guest's Wayland selection are one clipboard,
 synced at the moment the user crosses between them: the Mac's copy goes to
@@ -421,18 +373,16 @@ the protocol's frame size, up to 32 MiB.
 Each direction has a switch in the settings; `defaults write <bundle id>
 clipboard -bool NO` turns both off.
 
-## 15. Suspend is logind's; the sleep is the Mac's
-
-*2026-12-10*
+## Suspend is logind's; the sleep is the Mac's
 
 The guest cannot sleep: a real suspend resets its virtio devices for
-good. Sleep was therefore off in the guest, and the Mac's own sleep
-simply stopped it. That left two things a laptop does undone. Closing the
-lid did not lock the session, because no locker heard of a suspend; and
+good. With sleep simply off in the guest, the Mac's own sleep stops it,
+and two things a laptop does are left undone: closing the lid does not
+lock the session, because no locker hears of a suspend, and
 `systemctl suspend`, a desktop's suspend button and an idle daemon's
-timeout all failed.
+timeout all fail.
 
-Both go through logind now, which is what lockers and idle daemons listen
+So both go through logind, which is what lockers and idle daemons listen
 to, and only the step that would write `/sys/power/state` is replaced:
 `systemd-suspend.service` runs `underlay-agent suspend`, which has the
 agent tell the host that the guest is suspended and returns when the host
@@ -451,18 +401,16 @@ The guest can put the Mac to sleep with this, at most twice a minute; a
 setting turns it off. Revisit if the VMM learns to bring virtio devices
 back from a real suspend.
 
-## 16. The first run offers a desktop; the image still has none
-
-*2026-12-10*
+## The first run offers a desktop; the image has none
 
 A bare Arch console is the right image and the wrong first minute: sound
 needs a server, a desktop's network settings need NetworkManager, and a
-desktop installed by hand found neither. The first run now asks which
+desktop installed by hand finds neither. The first run asks which
 desktop to set up, KDE Plasma, Hyprland, GNOME or none, and the guest
 installs it on its first boot from Arch's repositories, with a sound
 server, NetworkManager, fonts and a browser whichever it is.
 
-The image stays as it was. Baking one desktop in would choose for
+The image stays bare. Baking one desktop in would choose for
 everyone and age with the image; baking three in would triple it. What is
 installed at first boot is current, and costs a gigabyte or two of
 download and a few minutes once.
@@ -474,7 +422,7 @@ trackpad's behaviour for the other two. The files are written once into
 the account's home, never over one that is there, and are not touched by
 an update: they are the user's from the first login.
 
-This narrows decision 3 without undoing it. The platform still offers
+This narrows the platform's contract without undoing it. The platform still offers
 only what any Linux laptop does and no part of it depends on a shell;
 `setup-desktop` is a convenience that names three of them, and removing
 it changes nothing else. Plasma and Hyprland start from the login shell
@@ -483,20 +431,18 @@ logged in there, and one less service stands between the boot and the
 desktop. GNOME gets GDM, because its shell will not start in a session
 that logind does not count as graphical.
 
-## 17. Idle is the Mac's to time
-
-*2026-12-10*
+## Idle is the Mac's to time
 
 A desktop times idleness by the input it sees, and the guest sees none
 while its user works in macOS. Plasma's defaults then lock the session
 after five minutes and suspend after fifteen, and a suspend in the guest
-puts the Mac to sleep (decision 15): the Mac went to sleep under the
-hands of someone using it, for having left Linux in the background.
+puts the Mac to sleep: the Mac would go to sleep under the hands of
+someone using it, for having left Linux in the background.
 
-Two changes. A suspend the guest starts by itself sleeps the Mac only
+Two rules. A suspend the guest starts by itself sleeps the Mac only
 while the guest has the screen and the keyboard; otherwise the Mac is in
 use, the suspend is ended at once, and the guest carries on. And the
-starting configurations of Plasma and GNOME (decision 16) turn their own
+starting configurations of Plasma and GNOME turn their own
 idle timers off: no dimming, no turning the screen off, no lock and no
 suspend after a while without input. The screen and the sleep are the
 Mac's, and so is the time after which they go; its lock is the machine's
@@ -513,7 +459,7 @@ keeps the screen on like a film would; that is the cost of not reaching
 into each desktop for its inhibitors.
 
 Whoever wants the guest's own timers back sets them in the desktop's
-settings; the first change keeps them from reaching the Mac when it is
+settings; the first rule keeps them from reaching the Mac when it is
 in use.
 
 The Mac's scrolling direction, followed in Hyprland and sway through

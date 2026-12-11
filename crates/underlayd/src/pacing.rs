@@ -36,7 +36,7 @@ const DEFAULT_LEAD_NS: u64 = 500_000;
 /// (interrupt, page flip, compositing through Venus, the blit) takes about
 /// 5 ms; released at the vsync, it missed the next one up to 71 times in
 /// 30 s. Released 2 ms early its frames land 6–7 ms before their vsync and
-/// none missed (NOTES.md, pacing spike).
+/// none missed.
 const DEFAULT_EARLY_NS: u64 = 2_000_000;
 
 /// Now on `CLOCK_UPTIME_RAW`, the clock of Core Animation's timestamps.

@@ -35,25 +35,21 @@ different toolchains for different systems. Rust that runs on the Mac and
 Rust that runs in the guest share one workspace in `crates/`; the guest
 crates build for `aarch64-unknown-linux-gnu`.
 
-| Path | Contents | State |
-|---|---|---|
-| `crates/underlay-agent` | The guest agent (decision 11): power-off and the clock when `underlayd` says, the notch on the system bus (`org.underlay.Host`), the Mac's battery into `BAT0`, the clipboard of every Wayland session (decision 14), later Wi-Fi and Bluetooth state; a stub on the Mac | power-off, clock, notch, battery, clipboard |
-| `crates/underlay-cli` | The `underlay` command for the Mac's terminal: a command or a shell in the running guest | runs commands with a terminal or pipes |
-| `crates/underlay-bench` | Host side of the harness: one JSON result per suite run | `idle`, `drain`, `frames`, `boot`, `gpu` |
-| `crates/underlayd` | The VMM: libkrun, device wiring, the control socket | boots the guest; display, keyboard, pointers, touchpad, the guest's cursor |
-| `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent | control socket, display channel, agent channel |
-| `crates/underlay-probe` | Guest Wayland client the harness drives for frames and latency | not started |
-| `host/` | The Swift app: window, input capture, hardware sources, Touch ID | full-screen window per display, keyboard, the trackpad raw to the guest, the guest's cursor drawn |
-| `guest/macbridge` | `macbridge.ko`: battery, backlight, keyboard light, light sensor, lid | not started |
-| `guest/libfprint-underlay` | The fingerprint reader whose scan is a Touch ID check on the host | not started |
-| `guest/image` | The image builder: installs Arch Linux ARM and our packages onto a disk, in a VM | builds an image that boots by EFI |
-| `guest/underlay-agent` | Package: the agent and its service, built from the workspace | builds |
-| `guest/underlay-guest` | Package: the guest's settings for Underlay (GL through Zink, paced flips, growing the disk, console font, first-boot account, boot without waits, power key) | builds |
-| `guest/kernel` | The guest kernel: Arch Linux ARM's recipe with Underlay's config | builds, boots |
-| `dist/` | Entitlements, signing, the image build, the app bundle | development build, image build, bundle |
-| `vendor/build.sh` | Builds libkrun, virglrenderer and KosmicKrisp from upstream at pinned commits with `patches/` applied, into `target/vendor/` | builds |
-| `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` | |
-| `docs/` | The documents | |
+| Path | Contents |
+|---|---|
+| `crates/underlayd` | The VMM: libkrun, device wiring, the control socket, port forwards, the disk's key |
+| `crates/underlay-proto` | Wire types between the app, `underlayd` and the guest agent |
+| `crates/underlay-agent` | The guest agent: power-off, the clock, suspend, the notch on the system bus (`org.underlay.Host`), the Mac's battery into `BAT0`, the clipboard, notifications and the Mac's player for every session, ports, commands from the Mac, Touch ID for PAM, the disk's unlocking; also `mac-open` |
+| `crates/underlay-cli` | The `underlay` command for the Mac's terminal: a command or a shell in the running guest |
+| `crates/underlay-bench` | The measurement harness: one JSON result per suite run |
+| `host/` | The Swift app: a full-screen window per display, input capture, the Mac's hardware, the settings, the first run |
+| `guest/image` | The image builder: installs Arch Linux ARM and our packages onto a disk, in a VM |
+| `guest/kernel` | Package `linux-underlay`: Arch Linux ARM's recipe with Underlay's config and patches |
+| `guest/underlay-agent` | Package: the agent, its service and its initcpio hook, built from the workspace |
+| `guest/underlay-guest` | Package: the guest's settings for Underlay (GL through Zink, paced flips, growing the disk, shares, the first-boot account and desktop, boot without waits) |
+| `dist/` | Entitlements, signing, the image build, the app bundle and its disk image |
+| `vendor/build.sh` | Builds libkrun, virglrenderer and KosmicKrisp from upstream at pinned commits with `patches/` applied, into `target/vendor/` |
+| `patches/` | Patch series for libkrun, virglrenderer and Mesa, described in `docs/PATCHES.md` |
 
 The guest is stock Arch Linux ARM with our kernel and `underlay-guest`.
 The image has no desktop; the first run offers to set one up (see First
@@ -186,17 +182,16 @@ Every file there has one owner in the guest, uid and gid 1000 (the first
 account; `underlayd --share-owner UID:GID`). Stock libkrun says a file is
 owned by whoever asks, and so can let the guest cache no attribute: each
 open, stat and close then crosses to the VMM several times, about 28 µs a
-crossing. Our patch (`patches/libkrun/0017`) gives one owner, lets
-attributes stand for a second, tells the guest to keep its cached pages of
-a file that is unchanged since it last opened it, and drops the flush at
-each close. Measured in the dev VM, before and after: open, read and
-close of a small file 205 µs to 66; `find` over 5000 files again 300 ms
-to 7; `git status` there 78 ms to 1; creating 5000 files 1.35 s to 0.84.
-Large files were never the cost (about 2 GB/s written, 4 GB/s read). The
-price is that a change made on the Mac can take up to a second to show in
-Linux. What is left is the open and the release, one crossing each;
-FUSE's open-less mode would end those, and needs care over truncation
-and append to be right.
+crossing. Patch `patches/libkrun/0017` gives one owner, lets attributes
+stand for a second, tells the guest to keep its cached pages of a file
+that is unchanged since it last opened it, and drops the flush at each
+close. Against stock libkrun: open, read and close of a small file 66 µs
+for 205; `find` over 5000 files already seen 7 ms for 300; `git status`
+there 1 ms for 78; creating 5000 files 0.84 s for 1.35. Large files go at
+about 2 GB/s written and 4 GB/s read either way. The price is that a
+change made on the Mac can take up to a second to show in Linux.
+
+## The window, input and the Mac's hardware
 
 The figures (`Stutter.swift`): frames shown in the last second and frames
 the guest drew, a bar a frame for the last three seconds against the
@@ -222,8 +217,9 @@ reports sent meanwhile, and the way of the last five frames in
 milliseconds after the vsync before the gap: when the guest was let go to
 draw each (`go`, and whether on the vsync timeline or on the app's
 report), when its flush reached `underlayd` (`flush`), when the app got
-it (`got`) and gave it to the layer (`set`). With the Accessibility permission (asked once,
-on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
+it (`got`) and gave it to the layer (`set`).
+
+With the Accessibility permission (asked once, on first launch) system shortcuts such as Cmd-Tab, Cmd-Space and Mission
 Control's Ctrl-arrows go to the guest too; without it macOS keeps them.
 An ad hoc signed build is a new app to macOS each time, so the permission
 has to be given again after rebuilding.
@@ -283,7 +279,7 @@ The guest has no sleep of its own: when the Mac sleeps the guest simply
 stops, and the app sets its clock on wake. Suspending for real from
 inside the guest would reset its virtio devices, which libkrun cannot
 bring back. Suspend still works as a desktop expects, with its last step
-replaced (decision 15): `systemctl suspend`, or an idle daemon's, runs
+replaced (see DESIGN.md): `systemctl suspend`, or an idle daemon's, runs
 logind's whole suspend, lockers included, and puts the Mac to sleep; the
 Mac going to sleep by itself has the guest suspend first, for up to eight
 seconds. `defaults write <bundle id> guestSleepsMac -bool NO` keeps a
@@ -300,8 +296,8 @@ access, and records silence if it is denied.
 
 ## The Mac and Linux together
 
-Three things make the two feel like one machine; each is a switch in the
-settings' Sharing tab, read when Linux starts.
+What makes the two feel like one machine; each is a switch in the
+settings' Sharing tab.
 
 **Ports.** The agent reads `/proc/net/tcp` and `tcp6` every second and
 tells `underlayd` what listens, 1024 and up (`ports.rs`; agent protocol
@@ -438,7 +434,7 @@ says how to run it again; run by hand it adds a second desktop.
 The image's locale is `en_US.UTF-8`, set by underlay-guest where the
 stock `LANG=C` was still in place. Plasma and GNOME start with their idle
 timers off (no dimming, lock or suspend after a while without input):
-time spent in macOS would count as idle (decision 17). The set-up
+time spent in macOS would count as idle. The set-up
 installs rtkit, so PipeWire's threads run at realtime priority.
 
 The agent follows the Mac's time zone and natural scrolling
@@ -460,20 +456,13 @@ before the distribution's repositories, points there. A newer app
 therefore updates the guest the Arch way: `pacman -Syu`. The local copy
 keeps pacman working when the share is missing.
 
-A disk made before underlay-guest 1-10 has no `[underlay]` section yet;
-once, as root:
-
-```sh
-mount -t virtiofs -o ro underlay-repo /mnt && pacman -U /mnt/*.pkg.tar.* && umount /mnt
-```
-
 ## The harness
 
-Every claim of done carries a number from a suite. Each run writes
+`underlay-bench` measures; each run of a suite writes
 `local/results/<suite>-<label>-<unix time>.json` with the machine, the
 macOS build, the commit (with `-dirty` when the tree had changes), the
-image version and the power state. `local/` is not tracked: results,
-baselines and working notes describe one machine, not the project.
+image version and the power state. `local/` is not tracked: results
+describe one machine, not the project.
 
 powermetrics needs root. Either run the bench under sudo, or once run
 `sudo dist/allow-powermetrics.sh`, which lets your account run a wrapper
@@ -482,7 +471,7 @@ then uses it through `sudo -n`.
 
 ```sh
 cargo build --release
-# Native baseline: ten minutes, with powermetrics, so it counts for a gate.
+# Native baseline: ten minutes, with powermetrics.
 ./target/release/underlay-bench idle --label native --powermetrics
 # The VMM against that baseline.
 ./target/release/underlay-bench idle --label underlay --target underlayd \
@@ -517,12 +506,11 @@ unofficial in its result and in what it prints. Missing data is recorded as
 missing, never as zero: a target that exits mid-run has gaps, not idle
 samples.
 
-| Suite | State |
+| Suite | What it measures |
 |---|---|
 | `idle` | Host CPU of the target, idle wakeups per process (`top -l -d`, no root), package power and kernel wakeups (`powermetrics`, root) |
 | `drain`, `drain-light` | Battery charge, voltage and amperage from IOKit every minute for an hour, unplugged; refuses to start or continue on mains. `--workload` runs a command each minute and makes it `drain-light` |
-| `frames` | The app records when each guest frame reached a layer and every vsync of its screen (SIGUSR2 starts and stops it); the suite works out which frame each vsync showed: frames shown per second, frame time percentiles, frames replaced unseen, repeated vsyncs, guest flush to app and to vsync. Counts for a gate with a workload and at least a minute |
-| `boot` | Starts the app (or `--command`) and follows the guest's console: seconds to the kernel's first line, to systemd, to getty starting (when the screen shows a login prompt) and to the serial console's prompt (agetty waits a second more on a serial line), then the time to shut down on SIGTERM. Milestones the console does not show (a `quiet` kernel, systemd with `TERM=dumb`) are recorded as missing. Three runs or more count for a gate |
-| `gpu` | Through a command that runs commands in the guest (`--guest "ssh ..."`), with a Hyprland session there: a Vulkan device that is not a CPU (`vulkaninfo`), the compositor's renderer on that device and not a software one (Hyprland's log), and vkcube in the session recorded by `frames`. Counts for a gate with at least a minute |
-| `latency` | Posts key presses (`a` and Backspace by turns, into a terminal focused in the guest) or pointer motion at the HID level, with the app in front and its trace on; for each: event to the app sending it, to the guest's answer reaching the host (a frame's flush, or a move of its cursor), and to the vsync after the app committed it. Samples that land while the guest is already drawing are discarded, not credited. Needs the Accessibility permission for the terminal that runs it; 200 samples or more count |
-| `scroll`, `wake`, `soak`, `io`, `net` | not started |
+| `frames` | The app records when each guest frame reached a layer and every vsync of its screen (SIGUSR2 starts and stops it); the suite works out which frame each vsync showed: frames shown per second, frame time percentiles, frames replaced unseen, repeated vsyncs, guest flush to app and to vsync. Unofficial without a workload or under a minute |
+| `boot` | Starts the app (or `--command`) and follows the guest's console: seconds to the kernel's first line, to systemd, to getty starting (when the screen shows a login prompt) and to the serial console's prompt (agetty waits a second more on a serial line), then the time to shut down on SIGTERM. Milestones the console does not show (a `quiet` kernel, systemd with `TERM=dumb`) are recorded as missing. Unofficial under three runs |
+| `gpu` | Through a command that runs commands in the guest (`--guest "ssh ..."`), with a Hyprland session there: a Vulkan device that is not a CPU (`vulkaninfo`), the compositor's renderer on that device and not a software one (Hyprland's log), and vkcube in the session recorded by `frames`. Unofficial under a minute |
+| `latency` | Posts key presses (`a` and Backspace by turns, into a terminal focused in the guest) or pointer motion at the HID level, with the app in front and its trace on; for each: event to the app sending it, to the guest's answer reaching the host (a frame's flush, or a move of its cursor), and to the vsync after the app committed it. Samples that land while the guest is already drawing are discarded, not credited. Needs the Accessibility permission for the terminal that runs it; unofficial under 200 samples |
