@@ -17,6 +17,8 @@ built; the host never runs a command the guest supplied.
 | Clip (the guest's copy) | agent vsock | no: any guest process that can set the selection | none; one copy kept, up to 32 MiB, replaced by the next | built |
 | Ports (what listens in the guest) | agent vsock | no: root in the guest | the Mac's `127.0.0.1` only, ports 1024 and up, to the guest's own address only; at most 128; off with `forwardPorts` | built |
 | Open (a web address, or a path in a shared folder) | `mac-open` vsock | no: any guest process | http and https only; a path is shown in the Finder, never opened, and only inside a share after links are resolved; one in 300 ms; off with `openOnMac` | built |
+| A notice on the Mac | control socket, `notice` | no: any process on a session's bus | text only, cut to length; five in ten seconds; shown only while Linux is not in front; a click does nothing but bring Linux forward; off with `noticesOnMac` | built |
+| Drive the Mac's player | control socket, `media-cmd` | no: any process on a session's bus | six fixed words (play, pause, playpause, stop, next, previous), to Spotify or Music only, and only the one last heard playing; what plays (title, artist, album) is given to Linux only when `mediaInLinux` is on, which it is not unless switched on | built |
 | Open an application | `mac-open` vsock | no: any guest process | only an application on the person's list (`macApps`), by bundle identifier; an address goes with it only in a scheme that application declares, never `file`, `http` or `https`; the same one in 300 ms; off with `openOnMac` | built |
 
 A forwarded port is a way in to a program the guest chose to listen with,

@@ -333,6 +333,23 @@ application's own address schemes (`spotify:`). `mac-open --apps` prints
 the list. Nothing in this is one desktop's: a shell that wants a dock or a
 key for a Mac application has the command and the entries to build on.
 
+**Between the app and a desktop.** What the app and a Linux session say to
+each other travels as bridge messages (`Bridge` in `underlay-proto`): a
+topic and bytes, which `underlayd` carries between the control socket and
+the agent without reading. So a new thing of this kind is Swift
+(`Bridge.swift`) and the agent (`desk.rs`) only. The agent starts
+`underlay-agent desk` as the user of each session that has a bus and a
+compositor. It monitors the bus for `org.freedesktop.Notifications.Notify`
+and sends each up as `notice`; the app shows it as a Mac notification while
+Linux is not in front (`noticesOnMac`). And it is
+`org.mpris.MediaPlayer2.underlay` while the Mac plays something: the app
+hears Spotify and Music announce what they play and sends it down as
+`media`; `media-cmd` comes back from a media key, a panel or `playerctl`,
+and the app passes it to the player by AppleScript (`mediaInLinux`, off
+unless switched on). `UNDERLAY_TRACE_BRIDGE=1` in the app's environment
+logs each message. Neither is one desktop's: anything that speaks MPRIS or
+posts notifications takes part.
+
 ## First run
 
 With no disk yet, the bundled app first shows a window: what Underlay

@@ -302,7 +302,10 @@ final class App: NSObject, NSApplicationDelegate {
             if kind == Proto.Kind.clip.rawValue { clipboard.feed(payload) }
             if kind == Proto.Kind.suspended.rawValue { DispatchQueue.main.async { sleep.guestSuspended() } }
             if kind == Proto.Kind.stats.rawValue { Stutter.stats(payload) }
+            if kind == Proto.Kind.bridge.rawValue { Bridge.receive(payload) }
         }) {}
+        Bridge.send = { [weak self] data in self?.control.send(data) }
+        _ = Media.shared
 
         let screens = Screens.current()
         var args: [String] = []

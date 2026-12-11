@@ -19,6 +19,8 @@ mod bus;
 #[cfg(target_os = "linux")]
 mod clipboard;
 #[cfg(target_os = "linux")]
+mod desk;
+#[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -53,6 +55,8 @@ fn main() {
     #[cfg(target_os = "linux")]
     match args.get(1).map(String::as_str) {
         Some("clipboard") => clipboard::main(),
+        // One session's notices and its player for what plays on the Mac.
+        Some("desk") => desk::main(),
         // One session's scrolling direction, as that session's user.
         Some("scroll") => scroll::main(),
         // In place of the sleep systemd-suspend.service would do.

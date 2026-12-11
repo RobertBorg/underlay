@@ -135,6 +135,7 @@ impl Agent {
                         f.update(&p);
                     }
                 }
+                Ok(Some(Msg::Bridge(b))) => self.to_app(Frame::Bridge(b)),
                 Ok(Some(m)) => log::warn!("agent: ignoring {m:?}"),
                 other => break other,
             }
@@ -186,6 +187,13 @@ impl Agent {
         }
         if *self.version.lock().unwrap() >= 4 {
             self.send(Msg::Clip(c));
+        }
+    }
+
+    /// From the app, for the guest's agent, as it is.
+    pub fn bridge(&self, b: underlay_proto::Bridge) {
+        if *self.version.lock().unwrap() >= 9 {
+            self.send(Msg::Bridge(b));
         }
     }
 

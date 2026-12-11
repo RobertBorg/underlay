@@ -10,7 +10,7 @@
 //! Messages share the control channel's header: `u32` payload length,
 //! `u16` kind, two reserved bytes; little-endian.
 
-use crate::{Account, Clip, Error, HEADER_LEN, MAX_PAYLOAD, Notch, Power, Prefs};
+use crate::{Account, Bridge, Clip, Error, HEADER_LEN, MAX_PAYLOAD, Notch, Power, Prefs};
 
 /// The vsock port the agent connects to on the host (CID 2).
 pub const PORT: u32 = 1100;
@@ -21,8 +21,9 @@ pub const PORT: u32 = 1100;
 /// newer host (and the other way round). Version 2 added [`Msg::Notch`],
 /// version 3 [`Msg::Power`], version 4 [`Msg::Clip`], version 5
 /// [`Msg::Prefs`], version 6 [`Msg::Account`], version 7 [`Msg::Sleep`]
-/// and [`Msg::Suspended`], version 8 [`Msg::Ports`].
-pub const VERSION: u32 = 8;
+/// and [`Msg::Suspended`], version 8 [`Msg::Ports`], version 9
+/// [`Msg::Bridge`].
+pub const VERSION: u32 = 9;
 
 /// The guest's TCP ports that something listens on, for the host to
 /// forward its own localhost to. All of them each time.
@@ -92,6 +93,9 @@ pub enum Msg {
     /// Guest to host: the ports something in the guest listens on (see
     /// [`Ports`]); sent on connecting and whenever they change.
     Ports(Ports),
+    /// Both ways: a message between the agent and the app, which the host
+    /// only carries (see [`Bridge`]).
+    Bridge(Bridge),
 }
 
 const HELLO: u16 = 1;
@@ -105,6 +109,7 @@ const ACCOUNT: u16 = 8;
 const SLEEP: u16 = 9;
 const SUSPENDED: u16 = 10;
 const PORTS: u16 = 11;
+const BRIDGE: u16 = 12;
 
 impl Msg {
     /// The message's name, for logs that should not hold a copy's bytes.
@@ -121,6 +126,7 @@ impl Msg {
             Msg::Sleep => "sleep",
             Msg::Suspended => "suspended",
             Msg::Ports(_) => "ports",
+            Msg::Bridge(_) => "bridge",
         }
     }
 
@@ -132,6 +138,7 @@ impl Msg {
         let prefs;
         let account;
         let ports;
+        let bridge;
         let (kind, payload): (u16, &[u8]) = match self {
             Msg::Hello { version } => (HELLO, &version.to_le_bytes()),
             Msg::PowerOff => (POWER_OFF, &[]),
@@ -161,6 +168,10 @@ impl Msg {
             Msg::Ports(p) => {
                 ports = p.to_bytes();
                 (PORTS, &ports)
+            }
+            Msg::Bridge(b) => {
+                bridge = b.to_bytes();
+                (BRIDGE, &bridge)
             }
         };
         out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -200,6 +211,7 @@ impl Msg {
             (SLEEP, 0) => Msg::Sleep,
             (SUSPENDED, 0) => Msg::Suspended,
             (PORTS, _) => Msg::Ports(Ports::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
+            (BRIDGE, _) => Msg::Bridge(Bridge::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER | SLEEP | SUSPENDED, _) => {
                 return Err(Error::BadAgentPayload(kind));
             }

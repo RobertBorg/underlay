@@ -26,6 +26,8 @@ final class SettingsModel: ObservableObject {
     @Published var forwardPorts: Bool { didSet { Config.forwardPorts = forwardPorts } }
     @Published var openOnMac: Bool { didSet { Config.openOnMac = openOnMac } }
     @Published var macApps = MacApps.all
+    @Published var noticesOnMac = Notices.enabled { didSet { Notices.enabled = noticesOnMac } }
+    @Published var mediaInLinux = Media.enabled { didSet { if mediaInLinux != Media.enabled { Media.enabled = mediaInLinux } } }
     @Published var commandInstalled = Bundled.commandInstalled
     @Published var commandFailure: String?
     @Published var followTimeZone: Bool { didSet { d.set(followTimeZone, forKey: "followTimeZone"); onPrefs() } }
@@ -352,6 +354,18 @@ private struct SharingTab: View {
                     Text("Each appears in Linux's launcher, and mac-open --app opens it or brings it to the front; ⌃⌥⌘H comes back to Linux. Links of an application's own kind opened in Linux go to it. Applies at the next start of Linux.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
+            }
+            Section {
+                Toggle(isOn: $model.noticesOnMac) {
+                    Text("Linux's notifications show on the Mac")
+                    Text("While Linux is out of sight. A click on one comes back to Linux.")
+                }
+                Toggle(isOn: $model.mediaInLinux) {
+                    Text("What plays on the Mac shows in Linux")
+                    Text("Spotify and Music appear as a player there, for its media keys and panels. macOS asks once before Underlay may control each.")
+                }
+            } header: {
+                Text("Notifications and media")
             }
             if Bundled.isBundle {
                 Section {

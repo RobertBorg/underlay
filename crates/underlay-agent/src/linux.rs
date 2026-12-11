@@ -23,12 +23,14 @@ pub fn main() {
     let ports = crate::ports::Ports::default();
     ports.start();
     crate::exec::start();
+    let desks = crate::desk::Desks::default();
+    desks.start();
     let mut wait = Duration::from_secs(1);
     loop {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn, &bus, &mut supplies, &sessions, &follow, &suspend, &ports) {
+                match serve(conn, &bus, &mut supplies, &sessions, &follow, &suspend, &ports, &desks) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -83,6 +85,7 @@ fn serve(
     follow: &crate::prefs::Follow,
     suspend: &crate::suspend::Suspend,
     ports: &crate::ports::Ports,
+    desks: &crate::desk::Desks,
 ) -> Result<()> {
     let mut out = Vec::new();
     Msg::Hello {
@@ -108,7 +111,10 @@ fn serve(
     suspend.set_host(conn.try_clone().ok().filter(|_| version >= 7));
     // A host before protocol 8 forwards no ports.
     ports.set_host(conn.try_clone().ok().filter(|_| version >= 8));
-    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, suspend);
+    // A host before protocol 9 carries nothing between the app and a desktop.
+    desks.set_host(conn.try_clone().ok().filter(|_| version >= 9));
+    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, suspend, desks);
+    desks.set_host(None);
     ports.set_host(None);
     sessions.set_host(None);
     suspend.set_host(None);
@@ -123,6 +129,7 @@ fn serve_messages(
     sessions: &crate::sessions::Sessions,
     follow: &crate::prefs::Follow,
     suspend: &crate::suspend::Suspend,
+    desks: &crate::desk::Desks,
 ) -> Result<()> {
     while let Some(m) = read_msg(conn, buf)? {
         match m {
@@ -140,6 +147,7 @@ fn serve_messages(
             Msg::Clip(c) => sessions.mac_copied(c),
             Msg::Prefs(p) => follow.update(p),
             Msg::Account(a) => crate::account::received(&a),
+            Msg::Bridge(b) => desks.mac_said(b),
             Msg::Hello { .. } => bail!("a second hello from the host"),
         }
     }

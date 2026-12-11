@@ -24,7 +24,7 @@ pub mod exec;
 pub use clip::Clip;
 
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -92,6 +92,9 @@ pub enum Kind {
     /// VMM to app: the GPU driver's shader compiles so far, a [`Stats`],
     /// whenever they changed; for the app's frame statistics.
     Stats = 14,
+    /// Both ways: a [`Bridge`], between the app and the guest's agent.
+    /// underlayd passes it on as it is.
+    Bridge = 15,
 }
 
 impl Kind {
@@ -111,6 +114,7 @@ impl Kind {
             12 => Kind::Sleep,
             13 => Kind::Suspended,
             14 => Kind::Stats,
+            15 => Kind::Bridge,
             _ => return None,
         })
     }
@@ -525,6 +529,60 @@ pub enum Frame {
     Sleep,
     Suspended,
     Stats(Stats),
+    Bridge(Bridge),
+}
+
+/// A message between the app and the guest's agent that underlayd only
+/// carries: what the two share that is the Mac's and the desktop's
+/// business, not the machine's (a notice, what is playing, a question for
+/// Touch ID). `topic` says which; the rest is that topic's own. A topic
+/// either end does not know is dropped, so one can be added without the
+/// other end, or underlayd, changing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Bridge {
+    /// Lower-case letters, digits and `-`; at most [`Bridge::MAX_TOPIC`].
+    pub topic: String,
+    pub data: Vec<u8>,
+}
+
+impl Bridge {
+    pub const MAX_TOPIC: usize = 32;
+
+    pub fn new(topic: &str, data: impl Into<Vec<u8>>) -> Bridge {
+        Bridge {
+            topic: topic.to_string(),
+            data: data.into(),
+        }
+    }
+
+    /// The data as text fields with a NUL between each.
+    pub fn fields(&self) -> Vec<&str> {
+        std::str::from_utf8(&self.data).map(|s| s.split('\0').collect()).unwrap_or_default()
+    }
+
+    /// `u8` topic length, the topic, the data.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![self.topic.len() as u8];
+        out.extend_from_slice(self.topic.as_bytes());
+        out.extend_from_slice(&self.data);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Bridge> {
+        let (&len, rest) = b.split_first()?;
+        let len = len as usize;
+        if len == 0 || len > Self::MAX_TOPIC || rest.len() < len {
+            return None;
+        }
+        let topic = std::str::from_utf8(&rest[..len]).ok()?;
+        topic
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            .then(|| Bridge {
+                topic: topic.to_string(),
+                data: rest[len..].to_vec(),
+            })
+    }
 }
 
 /// What the GPU driver has compiled since the guest started, and what of
@@ -624,6 +682,7 @@ impl Frame {
             Frame::Sleep => Kind::Sleep,
             Frame::Suspended => Kind::Suspended,
             Frame::Stats(_) => Kind::Stats,
+            Frame::Bridge(_) => Kind::Bridge,
         }
     }
 
@@ -660,6 +719,7 @@ impl Frame {
             }
             Frame::Stop | Frame::Wake | Frame::Sleep | Frame::Suspended => {}
             Frame::Stats(s) => out.extend_from_slice(&s.to_bytes()),
+            Frame::Bridge(b) => out.extend_from_slice(&b.to_bytes()),
             Frame::Notch(n) => out.extend_from_slice(&n.to_bytes()),
             Frame::Power(p) => out.extend_from_slice(&p.to_bytes()),
             Frame::Clip(c) => out.extend_from_slice(&c.to_bytes()),
@@ -778,6 +838,7 @@ impl Frame {
             Kind::Suspended if p.is_empty() => Frame::Suspended,
             Kind::Sleep | Kind::Suspended => return Err(bad),
             Kind::Stats => Frame::Stats(Stats::from_bytes(p).ok_or(bad)?),
+            Kind::Bridge => Frame::Bridge(Bridge::from_bytes(p).ok_or(bad)?),
         };
         Ok((frame, HEADER_LEN + len))
     }
@@ -786,6 +847,18 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_carries_a_topic_and_whatever_follows() {
+        roundtrip(Frame::Bridge(Bridge::new("media", "playing\0Song\0Band")));
+        roundtrip(Frame::Bridge(Bridge::new("ready", Vec::new())));
+        let b = Bridge::new("notice", "app\0summary\0body");
+        assert_eq!(b.fields(), ["app", "summary", "body"]);
+        assert!(Bridge::from_bytes(b"\x05Media").is_none());
+        assert!(Bridge::from_bytes(b"\x09media").is_none());
+        assert!(Bridge::from_bytes(b"\x00").is_none());
+        assert!(Bridge::from_bytes(b"").is_none());
+    }
 
     fn roundtrip(f: Frame) {
         let mut buf = Vec::new();
