@@ -212,7 +212,10 @@ enum Bundled {
         let dir = net.deletingLastPathComponent()
         args += ["--exec", dir.appendingPathComponent("exec.sock").path]
         if Config.forwardPorts { args += ["--forward", dir.appendingPathComponent("api.sock").path] }
-        if Config.openOnMac { args += ["--host-open"] }
+        if Config.openOnMac {
+            args += ["--host-open"]
+            if let apps = MacApps.write(to: dir.appendingPathComponent("apps")) { args += ["--mac-apps", apps.path] }
+        }
         // Every shader the guest has needed, compiled again at each start.
         args += ["--shader-log", support.appendingPathComponent("shaders").path]
         if FileManager.default.fileExists(atPath: shaderSeeds.path) {

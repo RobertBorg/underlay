@@ -2,6 +2,11 @@
 //! goes to the Mac's browser; a folder the Mac shares (under `/mnt/mac`)
 //! opens in the Finder, and a file in one is shown there. The host decides
 //! what it will open (underlayd, `hostopen`); this only asks.
+//!
+//! `mac-open --app ID` starts one of the Mac's applications, or brings it
+//! to the front; which ones is the person's choice in the app's settings,
+//! and `mac-open --apps` lists them. Each also has a launcher entry (see
+//! `macapps`).
 
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -11,9 +16,29 @@ use underlay_proto::exec::{OPEN_PORT, Open};
 pub fn main(args: &[String]) -> ! {
     let code = match args {
         [a] if a == "-h" || a == "--help" => {
-            println!("usage: mac-open [URL | PATH]\n\nOpens a web address in the Mac's browser, or shows a file or folder\nthat is in a folder shared with the Mac (/mnt/mac) in the Finder.\nWithout an argument, the folder you are in.");
+            println!("usage: mac-open [URL | PATH]\n       mac-open --app ID [ADDRESS]\n       mac-open --apps\n\nOpens a web address in the Mac's browser, or shows a file or folder\nthat is in a folder shared with the Mac (/mnt/mac) in the Finder.\nWithout an argument, the folder you are in.\n\n--app starts one of the Mac's applications, or brings it to the front,\nand hands it an address in a scheme of its own (spotify:...) if one is\ngiven. --apps lists the applications the Mac lets Linux open: those\nchosen in Underlay's settings, under Sharing.");
             0
         }
+        [a] if a == "--apps" => match crate::macapps::fetch() {
+            Ok(apps) => {
+                for app in apps {
+                    println!("{}\t{}", app.id, app.name);
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("mac-open: the Mac did not answer: {e}");
+                1
+            }
+        },
+        [a, id] if a == "--app" => answer(&Open::App {
+            id: app_id(id),
+            url: String::new(),
+        }),
+        [a, id, url] if a == "--app" => answer(&Open::App {
+            id: app_id(id),
+            url: url.clone(),
+        }),
         [] => run("."),
         [a] => run(a),
         _ => {
@@ -39,7 +64,22 @@ fn run(what: &str) -> i32 {
             }
         }
     };
-    match ask(&request) {
+    answer(&request)
+}
+
+/// An application by its identifier, or by its name as `--apps` gives it.
+fn app_id(given: &str) -> String {
+    if given.contains('.') {
+        return given.to_string();
+    }
+    crate::macapps::fetch()
+        .ok()
+        .and_then(|apps| apps.into_iter().find(|a| a.name.eq_ignore_ascii_case(given)))
+        .map_or_else(|| given.to_string(), |a| a.id)
+}
+
+fn answer(request: &Open) -> i32 {
+    match ask(request) {
         Ok(answer) if answer == "ok" => 0,
         Ok(answer) => {
             eprintln!("mac-open: {answer}");
@@ -101,11 +141,20 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn ask(request: &Open) -> std::io::Result<String> {
-    let mut conn = crate::linux::connect_to(OPEN_PORT).map_err(std::io::Error::other)?;
+/// Sends a request; the answer is read from what comes back.
+pub fn request(request: &Open) -> std::io::Result<std::fs::File> {
+    let mut conn = crate::linux::connect_to(OPEN_PORT).map_err(|e| match e.downcast::<std::io::Error>() {
+        Ok(io) => io,
+        Err(e) => std::io::Error::other(e),
+    })?;
     conn.write_all(&request.to_bytes())?;
     // SAFETY: shutdown on a descriptor the file owns.
     unsafe { libc::shutdown(std::os::fd::AsRawFd::as_raw_fd(&conn), libc::SHUT_WR) };
+    Ok(conn)
+}
+
+fn ask(to: &Open) -> std::io::Result<String> {
+    let mut conn = request(to)?;
     let mut answer = String::new();
     conn.read_to_string(&mut answer)?;
     Ok(answer.trim().to_string())

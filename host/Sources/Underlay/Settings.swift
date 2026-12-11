@@ -25,6 +25,7 @@ final class SettingsModel: ObservableObject {
     @Published var clipToMac: Bool { didSet { Config.clipboardToMac = clipToMac } }
     @Published var forwardPorts: Bool { didSet { Config.forwardPorts = forwardPorts } }
     @Published var openOnMac: Bool { didSet { Config.openOnMac = openOnMac } }
+    @Published var macApps = MacApps.all
     @Published var commandInstalled = Bundled.commandInstalled
     @Published var commandFailure: String?
     @Published var followTimeZone: Bool { didSet { d.set(followTimeZone, forKey: "followTimeZone"); onPrefs() } }
@@ -151,6 +152,21 @@ final class SettingsModel: ObservableObject {
         let text = booted == nil ? "Underlay opens again on \(m.name)." : "\(running) shuts down first, then Underlay opens again on \(m.name)."
         guard ask("Open \(m.name)?", text, button: "Open") != nil else { return }
         onOpen(m)
+    }
+
+    func addApp(in window: NSWindow?) {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add"
+        panel.message = "Choose applications Linux may open or bring to the front."
+        let add = { [weak self] (r: NSApplication.ModalResponse) in
+            guard r == .OK, let self else { return }
+            panel.urls.forEach(MacApps.add)
+            self.macApps = MacApps.all
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: add) } else { add(panel.runModal()) }
     }
 
     func addFolder(in window: NSWindow?) {
@@ -311,6 +327,31 @@ private struct SharingTab: View {
             } footer: {
                 Text("A program listening on a port in Linux (1024 and up) is reached at localhost and the same port on this Mac, and from nowhere else. In Linux, mac-open opens a web address in the Mac's browser or shows a file from a shared folder in the Finder. Both apply at the next start of Linux.")
                     .font(.callout).foregroundStyle(.secondary)
+            }
+            if model.openOnMac {
+                Section {
+                    if model.macApps.isEmpty {
+                        Text("None. Linux can open no application on the Mac.").foregroundStyle(.secondary)
+                    }
+                    ForEach(model.macApps) { app in
+                        HStack {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path)).resizable().frame(width: 22, height: 22)
+                            Text(app.name)
+                            Spacer()
+                            Button {
+                                MacApps.remove(app.id)
+                                model.macApps = MacApps.all
+                            } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help("Take this application off the list")
+                        }
+                    }
+                    Button("Add Application…") { model.addApp(in: NSApp.keyWindow) }
+                } header: {
+                    Text("Mac applications")
+                } footer: {
+                    Text("Each appears in Linux's launcher, and mac-open --app opens it or brings it to the front; ⌃⌥⌘H comes back to Linux. Links of an application's own kind opened in Linux go to it. Applies at the next start of Linux.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             if Bundled.isBundle {
                 Section {

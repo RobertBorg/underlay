@@ -100,6 +100,8 @@ fn serve(
     };
     eprintln!("connected to the host, protocol {version}");
     crate::account::connected();
+    // The Mac's applications the person lets Linux open, for the launcher.
+    crate::macapps::sync();
     // A host before protocol 4 takes no clipboard.
     sessions.set_host(conn.try_clone().ok().filter(|_| version >= 4));
     // A host before protocol 7 does not sleep on the guest's word.

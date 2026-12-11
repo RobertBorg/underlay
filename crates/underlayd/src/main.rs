@@ -89,6 +89,10 @@ struct Args {
     /// file in the Finder (`mac-open` there).
     #[arg(long)]
     host_open: bool,
+    /// A folder listing the Mac's applications the guest may open or bring
+    /// to the front (`mac-open --app`): `apps.tsv` and an icon for each.
+    #[arg(long, value_name = "DIR")]
+    mac_apps: Option<PathBuf>,
     /// Where the guest console goes.
     #[arg(long)]
     console: Option<PathBuf>,
@@ -320,7 +324,7 @@ fn main() -> Result<()> {
         };
     }
     if args.host_open {
-        let path = cstr(&hostopen::listen(mac_shares)?)?;
+        let path = cstr(&hostopen::listen(mac_shares, args.mac_apps.clone())?)?;
         unsafe {
             k(
                 "krun_add_vsock_port",

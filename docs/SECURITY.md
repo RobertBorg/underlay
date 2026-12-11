@@ -17,6 +17,7 @@ built; the host never runs a command the guest supplied.
 | Clip (the guest's copy) | agent vsock | no: any guest process that can set the selection | none; one copy kept, up to 32 MiB, replaced by the next | built |
 | Ports (what listens in the guest) | agent vsock | no: root in the guest | the Mac's `127.0.0.1` only, ports 1024 and up, to the guest's own address only; at most 128; off with `forwardPorts` | built |
 | Open (a web address, or a path in a shared folder) | `mac-open` vsock | no: any guest process | http and https only; a path is shown in the Finder, never opened, and only inside a share after links are resolved; one in 300 ms; off with `openOnMac` | built |
+| Open an application | `mac-open` vsock | no: any guest process | only an application on the person's list (`macApps`), by bundle identifier; an address goes with it only in a scheme that application declares, never `file`, `http` or `https`; the same one in 300 ms; off with `openOnMac` | built |
 
 A forwarded port is a way in to a program the guest chose to listen with,
 from this Mac's own programs and nothing else: gvproxy listens on

@@ -127,6 +127,58 @@ pub enum Open {
     /// A file or folder in a folder the Mac shares: the share's name (as
     /// under `/mnt/mac`) and the path within it.
     Shared { share: String, path: String },
+    /// One of the Mac's applications the person let Linux open, by its
+    /// bundle identifier: started, or brought to the front if it runs.
+    /// With an address in a scheme of that application's (`spotify:`), it
+    /// is handed the address; empty otherwise.
+    App { id: String, url: String },
+    /// Which applications those are. The answer, after its `ok` line, is
+    /// one [`APP`] frame for each (see [`MacApp`]).
+    Apps,
+}
+
+/// The frame kind of one application in the answer to [`Open::Apps`].
+pub const APP: u8 = 16;
+
+/// An application of the Mac's that Linux may open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MacApp {
+    /// The bundle identifier: letters, digits, `.`, `-` and `_`.
+    pub id: String,
+    pub name: String,
+    /// The address schemes it takes (`spotify`), without the colon.
+    pub schemes: Vec<String>,
+    /// Its icon, a PNG; empty when it has none.
+    pub icon: Vec<u8>,
+}
+
+impl MacApp {
+    /// Whether `id` can be a bundle identifier, and so a file name.
+    pub fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 155
+            && !id.starts_with('.')
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = format!("{}\0{}\0{}\0", self.id, self.name, self.schemes.join(",")).into_bytes();
+        b.extend_from_slice(&self.icon);
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<MacApp> {
+        let mut parts = b.splitn(4, |&c| c == 0);
+        let mut text = || Some(std::str::from_utf8(parts.next()?).ok()?.to_string());
+        let (id, name, schemes) = (text()?, text()?, text()?);
+        let icon = parts.next()?.to_vec();
+        Self::valid_id(&id).then(|| MacApp {
+            id,
+            name,
+            schemes: schemes.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            icon,
+        })
+    }
 }
 
 impl Open {
@@ -134,6 +186,8 @@ impl Open {
         match self {
             Open::Url(u) => format!("url\0{u}"),
             Open::Shared { share, path } => format!("shared\0{share}\0{path}"),
+            Open::App { id, url } => format!("app\0{id}\0{url}"),
+            Open::Apps => "apps".to_string(),
         }
         .into_bytes()
     }
@@ -146,6 +200,11 @@ impl Open {
                 share: share.to_string(),
                 path: path.to_string(),
             }),
+            ["app", id, url] => Some(Open::App {
+                id: id.to_string(),
+                url: url.to_string(),
+            }),
+            ["apps"] => Some(Open::Apps),
             _ => None,
         }
     }
@@ -197,9 +256,38 @@ mod tests {
                 share: "null".into(),
                 path: String::new(),
             },
+            Open::App {
+                id: "com.spotify.client".into(),
+                url: "spotify:track:1".into(),
+            },
+            Open::App {
+                id: "com.apple.Music".into(),
+                url: String::new(),
+            },
+            Open::Apps,
         ] {
             assert_eq!(Open::from_bytes(&o.to_bytes()), Some(o));
         }
         assert_eq!(Open::from_bytes(b"exec\0rm"), None);
+    }
+
+    #[test]
+    fn mac_app_round_trips() {
+        let app = MacApp {
+            id: "com.spotify.client".into(),
+            name: "Spotify".into(),
+            schemes: vec!["spotify".into()],
+            icon: vec![0x89, b'P', 0, 0, 7],
+        };
+        assert_eq!(MacApp::from_bytes(&app.to_bytes()), Some(app));
+        let plain = MacApp {
+            id: "a.b".into(),
+            name: "B".into(),
+            ..Default::default()
+        };
+        assert_eq!(MacApp::from_bytes(&plain.to_bytes()), Some(plain));
+        assert_eq!(MacApp::from_bytes(b"../x\0X\0\0"), None);
+        assert!(!MacApp::valid_id(".hidden"));
+        assert!(!MacApp::valid_id("a/b"));
     }
 }

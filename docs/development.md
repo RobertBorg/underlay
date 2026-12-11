@@ -319,6 +319,20 @@ agent's binary under another name; it connects to vsock port 1102, which
 `underlayd --host-open` listens on (`hostopen.rs`), and `docs/SECURITY.md`
 says what the host will and will not do for it.
 
+**The Mac's applications.** The settings keep a list of applications
+Linux may open (Sharing, Mac applications; `macApps` in the defaults, by
+bundle identifier). When Linux starts the app writes their names, address
+schemes and icons to a folder (`MacApps.swift`) that `underlayd --mac-apps
+DIR` reads. The guest's agent asks for the list when it connects and writes
+a desktop entry for each in `/usr/local/share/applications`
+(`underlay-mac-ID.desktop`, icon beside it in
+`/usr/local/share/underlay/mac-apps`), so every desktop's launcher lists
+them; the entry runs `mac-open --app ID`, which opens the application or
+brings it to the front (`open -b`), and is the handler for the
+application's own address schemes (`spotify:`). `mac-open --apps` prints
+the list. Nothing in this is one desktop's: a shell that wants a dock or a
+key for a Mac application has the command and the entries to build on.
+
 ## First run
 
 With no disk yet, the bundled app first shows a window: what Underlay
