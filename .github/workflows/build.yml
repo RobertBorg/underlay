@@ -51,7 +51,9 @@ jobs:
           path: target/guest/kernel
       # Kept until the agent, the guest's files or the kernel change. The
       # container's own packages move on meanwhile: a new builder is made
-      # when something of ours changes.
+      # when something of ours changes. Cargo.lock is left out of the key,
+      # since every release's version is written into it: after updating a
+      # crate the agent uses, raise its pkgrel, which is in the key.
       - id: kept
         uses: actions/cache@v6
         with:
@@ -59,7 +61,7 @@ jobs:
             target/guest/pkgs
             target/guest/Image
             target/guest/builder.img
-          key: guest-${{ hashFiles('guest/**', 'crates/**', 'Cargo.toml', 'Cargo.lock') }}
+          key: guest-${{ hashFiles('guest/**', 'crates/underlay-agent/**', 'crates/underlay-proto/**') }}
       - name: Build the packages and the image builder
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
