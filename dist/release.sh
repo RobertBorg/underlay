@@ -48,6 +48,10 @@ macOS 26 or later.
 \`Underlay.dmg\` sha256 \`$sum\`, built from $head.
 NOTES
 } > "$body"
-gh release create "$tag" "$dmg" --target "$(git rev-parse HEAD)" --title "Underlay $version" \
+# A workflow builds a tag that exists, and names it: asked to place the
+# release at a commit, GitHub refuses a workflow's token whenever that
+# commit's workflows are not the default branch's.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then at=(--verify-tag); else at=(--target "$(git rev-parse HEAD)"); fi
+gh release create "$tag" "$dmg" "${at[@]}" --title "Underlay $version" \
     --notes-file "$body" $kind
 rm -f "$body"
