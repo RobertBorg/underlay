@@ -1,0 +1,50 @@
+# Checks that a release's disk image holds an app the oldest supported macOS
+# can load: every library opens there and underlayd starts. The runners are
+# virtual machines themselves, so no guest is booted.
+#
+#   gh workflow run loads.yml -f tag=v0.1.2
+#
+# The release may still be a draft.
+name: loads
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to check
+        required: true
+permissions:
+  contents: write
+jobs:
+  load:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: The system
+        run: sw_vers; uname -m
+      - name: Fetch the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern Underlay.dmg
+      - name: Open every library
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" Underlay.dmg
+          cd mnt/Underlay.app/Contents
+          fail=0
+          for lib in Frameworks/*.dylib; do
+            if python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$lib"; then echo "ok   $lib"; else echo "FAIL $lib"; fail=1; fi
+          done
+          exit $fail
+      - name: Start the helpers
+        run: |
+          cd mnt/Underlay.app/Contents
+          Helpers/underlayd --version
+          Helpers/underlay --help >/dev/null 2>&1 || true
+          Helpers/gvproxy -version || true
+      - name: A first run, as far as it gets without a hypervisor
+        continue-on-error: true
+        run: |
+          UNDERLAY_SUPPORT="$PWD/support" mnt/Underlay.app/Contents/MacOS/Underlay --build-image "$PWD/disk.img" || true
+          cat ~/Library/Logs/Underlay/image-build.log 2>/dev/null || true

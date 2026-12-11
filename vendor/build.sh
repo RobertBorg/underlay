@@ -20,6 +20,14 @@ PREFIX=$OUT/prefix
 PATCHES=$ROOT/patches
 BREW=$(brew --prefix)
 
+# Everything is built for the oldest macOS the app runs on, and against that
+# release's SDK when one is installed: a newer SDK offers functions (pipe2,
+# for one) that the older system does not have, and a library that found
+# them at build time does not load there.
+export MACOSX_DEPLOYMENT_TARGET=26.0
+sdk=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk 2>/dev/null | sort -V | tail -1)
+[ -z "$sdk" ] || export SDKROOT=$sdk
+
 LIBKRUN_URL=https://github.com/containers/libkrun.git
 LIBKRUN_REV=9624b4126b6280cb95b883eed0a621f428281989 # stable-1.19.x, v1.19.8
 VIRGL_URL=https://gitlab.freedesktop.org/virgl/virglrenderer.git

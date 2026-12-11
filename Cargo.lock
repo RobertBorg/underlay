@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-agent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "libc",
@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-bench"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "underlay-proto",
@@ -1157,11 +1157,11 @@ dependencies = [
 
 [[package]]
 name = "underlay-proto"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "underlayd"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
