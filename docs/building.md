@@ -192,9 +192,6 @@ openssl x509 -in dist/release-signing.pem -noout -fingerprint -sha256
 `dist/shaders.tar.zst` is the starter shader log that the workflow passes
 to `dist/bundle.sh -s`.
 
-`.github/workflows/loads.yml` repeats the load check for the image of any
-release, including a draft: `gh workflow run loads.yml -f tag=v0.1.3`.
-
 `dist/release.sh [-n NOTES.md] [-d]` publishes a locally built
 `target/Underlay.dmg` the same way. It requires a clean working tree
 whose `HEAD` matches `origin/main`.
