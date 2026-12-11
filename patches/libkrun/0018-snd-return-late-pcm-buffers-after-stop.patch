@@ -1,0 +1,57 @@
+From: Underlay <underlay@localhost>
+Subject: [PATCH] snd: return late PCM buffers after stop
+
+Control and PCM commands arrive on separate queues. Return pending PCM
+buffers if STOP or RELEASE was processed first so a stream-state error
+cannot terminate the sound worker.
+
+---
+diff --git a/src/devices/src/virtio/snd/worker.rs b/src/devices/src/virtio/snd/worker.rs
+index b0434b3..75aaee7 100644
+--- a/src/devices/src/virtio/snd/worker.rs
++++ b/src/devices/src/virtio/snd/worker.rs
+@@ -1,6 +1,7 @@
+ use std::collections::BTreeSet;
+ use std::mem::size_of;
+ use std::os::fd::AsRawFd;
++use std::sync::atomic::Ordering;
+ use std::sync::{Arc, Mutex, RwLock};
+ use std::{result, thread};
+ 
+@@ -11,7 +12,7 @@ use vm_memory::{ByteValued, Bytes, GuestMemoryMmap};
+ use super::super::DeviceQueue;
+ use super::audio_backends::{alloc_audio_backend, AudioBackend};
+ use super::defs::{CTL_INDEX, EVT_INDEX, QUEUE_INDEXES, RXQ_INDEX, TXQ_INDEX};
+-use super::stream::{Error as StreamError, Stream};
++use super::stream::{Error as StreamError, PCMState, Stream};
+ use super::virtio_sound::{
+     VirtioSndPcmSetParams, VirtioSoundHeader, VirtioSoundPcmHeader, VirtioSoundPcmInfo,
+     VirtioSoundPcmStatus, VirtioSoundPcmXfer, VirtioSoundQueryInfo, VIRTIO_SND_D_INPUT,
+@@ -601,6 +602,18 @@ impl SndWorker {
+                         .read_obj::<VirtioSoundPcmXfer>(descriptor.addr)
+                         .map_err(|_| Error::DescriptorReadFailed)?;
+                     let stream_id: u32 = xfer.stream_id.into();
++                    let streams = self.streams.read().unwrap();
++                    let Some(stream) = streams.get(stream_id as usize) else {
++                        message.status.store(VIRTIO_SND_S_BAD_MSG, Ordering::Relaxed);
++                        return Ok(());
++                    };
++                    // Control and PCM use separate queues. STOP or RELEASE
++                    // can be handled before a PCM buffer that was submitted
++                    // while the stream was running. Return it unused.
++                    if !matches!(stream.state, PCMState::Prepare | PCMState::Start) {
++                        message.status.store(VIRTIO_SND_S_IO_ERR, Ordering::Relaxed);
++                        return Ok(());
++                    }
+                     stream_ids.insert(stream_id);
+ 
+                     state = IoState::WaitingBufferForStreamId(stream_id);
+@@ -639,7 +652,7 @@ impl SndWorker {
+         if !stream_ids.is_empty() {
+             let b = self.audio_backend.read().unwrap();
+             for id in stream_ids {
+-                b.write(id).unwrap();
++                b.write(id)?;
+             }
+         }
+ 
