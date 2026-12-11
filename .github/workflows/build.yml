@@ -1,0 +1,149 @@
+# Builds Underlay.dmg from the repository alone: the kernel, the guest
+# packages and the image builder on Linux, then the libraries, underlayd
+# and the app on the oldest macOS the app runs on. Nothing in the result
+# comes from anyone's own machine.
+#
+# Run by hand it leaves the image as an artifact of the run. A pushed tag
+# v<version> also gets a draft release with the image attached; publishing
+# the draft is left to a person.
+name: build
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  # Two or three hours when the kernel's recipe changed, and seconds when it
+  # did not: the package is kept under a key made of guest/kernel.
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - id: kept
+        uses: actions/cache@v4
+        with:
+          path: target/guest/kernel
+          key: kernel-${{ hashFiles('guest/kernel/**') }}
+      - name: Build the kernel
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p target/guest
+          sudo guest/build.sh container
+          sudo docker run --rm -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh kernel
+          sudo chown -R "$(id -u)" target/guest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: target/guest/kernel/linux-underlay-[0-9]*.pkg.tar.*
+          retention-days: 7
+
+  guest:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: target/guest/kernel
+      - name: Build the packages and the image builder
+        run: |
+          sudo guest/build.sh container
+          sudo docker run --rm -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh packages
+          sudo chown -R "$(id -u)" target/guest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest
+          path: |
+            target/guest/pkgs
+            target/guest/Image
+            target/guest/builder.img
+          retention-days: 7
+
+  mac:
+    needs: guest
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: The system
+        run: sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; rustc --version; go version
+      - name: Tools
+        run: brew install meson ninja pkgconf llvm lld libepoxy vulkan-loader vulkan-headers glslang spirv-tools zstd
+      - uses: actions/cache@v4
+        with:
+          path: target/vendor
+          key: vendor-${{ runner.os }}-${{ hashFiles('vendor/build.sh', 'patches/**') }}
+      - name: Libraries
+        run: vendor/build.sh
+      - name: underlayd and the app
+        run: dist/dev-build.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest
+          path: target/guest
+      # With the certificate the releases are signed with, macOS keeps the
+      # permissions people gave the app across updates. Without the secret
+      # the build is signed ad hoc and is a new app to macOS.
+      - name: Signing certificate
+        env:
+          SIGN_P12: ${{ secrets.SIGN_P12 }}
+          SIGN_P12_PASSWORD: ${{ secrets.SIGN_P12_PASSWORD }}
+        run: |
+          if [ -z "$SIGN_P12" ]; then echo "no certificate: signing ad hoc"; exit 0; fi
+          kc=$RUNNER_TEMP/sign.keychain-db
+          pass=$(openssl rand -hex 16)
+          echo "$SIGN_P12" | base64 -d > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p "$pass" "$kc"
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pass" "$kc"
+          security import "$RUNNER_TEMP/sign.p12" -k "$kc" -P "$SIGN_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$kc" >/dev/null
+          rm "$RUNNER_TEMP/sign.p12"
+          id=$(security find-identity -p codesigning "$kc" | sed -n 's/^ *1) \([0-9A-F]*\) .*/\1/p')
+          [ -n "$id" ] || { echo "no signing identity in the certificate"; exit 1; }
+          echo "SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+          echo "SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+      - name: Bundle
+        run: |
+          mkdir -p target/shaders
+          zstd -dc dist/shaders.tar.zst | tar -x -C target/shaders --strip-components 1
+          dist/bundle.sh -k target/guest/Image -b target/guest/builder.img -p target/guest/pkgs -s target/shaders
+          dist/dmg.sh
+          shasum -a 256 target/Underlay.dmg
+      - name: Nothing in it needs this machine or a newer macOS
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/target/mnt" target/Underlay.dmg
+          cd target/mnt/Underlay.app/Contents
+          fail=0
+          for f in Frameworks/*.dylib Helpers/* MacOS/Underlay; do
+            [ -L "$f" ] && continue
+            min=$(otool -l "$f" | awk '/LC_BUILD_VERSION/{b=1} b&&/minos/{print $2; exit}')
+            echo "$f needs macOS $min"
+            case "$min" in 2[7-9]*|[3-9][0-9]*) echo "FAIL $f"; fail=1 ;; esac
+          done
+          for lib in Frameworks/*.dylib; do
+            python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$lib" || { echo "FAIL $lib"; fail=1; }
+          done
+          Helpers/underlayd --version
+          if strings - Helpers/underlayd Helpers/underlay MacOS/Underlay | grep -n "$GITHUB_WORKSPACE/target/vendor/prefix/share"; then
+            echo "note: the build tree's driver path is in a binary; the app passes its own"
+          fi
+          cd "$GITHUB_WORKSPACE" && hdiutil detach target/mnt
+          exit $fail
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Underlay
+          path: target/Underlay.dmg
+          retention-days: 30
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "the tag is $GITHUB_REF_NAME and Cargo.toml says $version"; exit 1; }
+          dist/release.sh -d

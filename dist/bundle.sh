@@ -142,6 +142,11 @@ for base in names.values():
 # release's SDK installed this is checked against it: built on a newer
 # system, a library can find a newer function (pipe2) and then not load.
 sdks = sorted(glob.glob("/Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk"))
+if not sdks:
+    xc = subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()
+    ver = subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-version"], capture_output=True, text=True).stdout.strip()
+    if xc and ver.split(".")[0] == OLDEST.split(".")[0]:
+        sdks = [xc]
 if sdks:
     have = {"dyld_stub_binder"}
     for t in glob.glob(sdks[-1] + "/usr/lib/system/*.tbd") + [sdks[-1] + "/usr/lib/libSystem.B.tbd"]:
