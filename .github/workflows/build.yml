@@ -49,7 +49,19 @@ jobs:
         with:
           name: kernel
           path: target/guest/kernel
+      # Kept until the agent, the guest's files or the kernel change. The
+      # container's own packages move on meanwhile: a new builder is made
+      # when something of ours changes.
+      - id: kept
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/guest/pkgs
+            target/guest/Image
+            target/guest/builder.img
+          key: guest-${{ hashFiles('guest/**', 'crates/**', 'Cargo.toml', 'Cargo.lock') }}
       - name: Build the packages and the image builder
+        if: steps.kept.outputs.cache-hit != 'true'
         run: |
           sudo guest/build.sh container
           sudo docker run --rm -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh packages
@@ -79,6 +91,17 @@ jobs:
           key: vendor-${{ runner.os }}-${{ hashFiles('vendor/build.sh', 'patches/**') }}
       - name: Libraries
         run: vendor/build.sh
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+            host/.build
+          key: host-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'host/Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            host-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'host/Package.resolved') }}-
+            host-${{ runner.os }}-
       - name: underlayd and the app
         run: dist/dev-build.sh
       - uses: actions/download-artifact@v4
