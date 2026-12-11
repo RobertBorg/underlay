@@ -4,6 +4,7 @@
 // only carries to the guest's agent (underlay-proto, `Bridge`; the
 // agent's `desk`). A topic this build does not know is dropped.
 import AppKit
+import LocalAuthentication
 import UserNotifications
 
 enum Bridge {
@@ -32,7 +33,11 @@ enum Bridge {
         }
         DispatchQueue.main.async {
             switch topic {
-            case "ready": Media.shared.resend()
+            case "ready":
+                Media.shared.resend()
+                Touch.shared.resend()
+            case "touch": Touch.shared.ask(fields)
+            case "touch-cancel": Touch.shared.cancel(fields.first ?? "")
             case "notice": Notices.shared.show(fields)
             case "media-cmd": Media.shared.command(fields.first ?? "")
             default: break
@@ -221,5 +226,65 @@ final class Media: NSObject {
         let result = NSAppleScript(source: source)?.executeAndReturnError(&failure)
         if let failure { NSLog("Underlay: media: %@", failure[NSAppleScript.errorMessage] as? String ?? "AppleScript failed") }
         return result?.stringValue
+    }
+}
+
+/// Touch ID for Linux's password prompts (the agent's `touch`): sudo and
+/// polkit ask here first, and anything but a finger leaves them asking
+/// for Linux's password as they always did. `touchID` in the defaults,
+/// off unless switched on, since it adds a line to Linux's PAM files.
+final class Touch {
+    static let shared = Touch()
+    static var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: "touchID") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "touchID")
+            shared.resend()
+        }
+    }
+
+    /// Whether this Mac has a sensor with a finger enrolled.
+    static var available: Bool {
+        LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+    }
+
+    private var current: (id: String, context: LAContext)?
+
+    func resend() { Bridge.post("touch-config", [Touch.enabled ? "on" : "off"]) }
+
+    private static func word(_ s: String) -> String {
+        String(s.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0) }
+            .prefix(32).map(Character.init))
+    }
+
+    /// A number, the service, the user who is to prove themself, who asks.
+    func ask(_ f: [String]) {
+        guard f.count >= 3 else { return }
+        let id = f[0]
+        let no = { Bridge.post("touch-result", [id, "no"]) }
+        // Only what the person is looking at may ask for their finger,
+        // and one at a time.
+        guard Touch.enabled, NSApp.isActive, current == nil else { return no() }
+        let context = LAContext()
+        // No way round by the Mac's password: Linux's own is the other way.
+        context.localizedFallbackTitle = ""
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return no() }
+        let service = Touch.word(f[1]), user = Touch.word(f[2])
+        guard !service.isEmpty, !user.isEmpty else { return no() }
+        current = (id, context)
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                               localizedReason: "approve \(service) for \(user) in Linux") { [weak self] ok, _ in
+            DispatchQueue.main.async {
+                if self?.current?.id == id { self?.current = nil }
+                Bridge.post("touch-result", [id, ok ? "ok" : "no"])
+                // The prompt took the keyboard; Linux has it back.
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    /// Whoever asked in Linux gave up.
+    func cancel(_ id: String) {
+        if current?.id == id { current?.context.invalidate() }
     }
 }

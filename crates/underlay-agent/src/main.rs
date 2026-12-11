@@ -39,6 +39,8 @@ mod scroll;
 #[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
+mod touch;
+#[cfg(target_os = "linux")]
 mod suspend;
 
 fn main() {
@@ -57,6 +59,8 @@ fn main() {
         Some("clipboard") => clipboard::main(),
         // One session's notices and its player for what plays on the Mac.
         Some("desk") => desk::main(),
+        // Run by PAM: the Mac's Touch ID in place of typing the password.
+        Some("touch") => touch::main(),
         // One session's scrolling direction, as that session's user.
         Some("scroll") => scroll::main(),
         // In place of the sleep systemd-suspend.service would do.

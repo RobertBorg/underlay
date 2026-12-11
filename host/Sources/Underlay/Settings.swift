@@ -26,6 +26,7 @@ final class SettingsModel: ObservableObject {
     @Published var forwardPorts: Bool { didSet { Config.forwardPorts = forwardPorts } }
     @Published var openOnMac: Bool { didSet { Config.openOnMac = openOnMac } }
     @Published var macApps = MacApps.all
+    @Published var touchID = Touch.enabled { didSet { if touchID != Touch.enabled { Touch.enabled = touchID } } }
     @Published var noticesOnMac = Notices.enabled { didSet { Notices.enabled = noticesOnMac } }
     @Published var mediaInLinux = Media.enabled { didSet { if mediaInLinux != Media.enabled { Media.enabled = mediaInLinux } } }
     @Published var commandInstalled = Bundled.commandInstalled
@@ -364,8 +365,15 @@ private struct SharingTab: View {
                     Text("What plays on the Mac shows in Linux")
                     Text("Spotify and Music appear as a player there, for its media keys and panels. macOS asks once before Underlay may control each.")
                 }
+                Toggle(isOn: $model.touchID) {
+                    Text("Touch ID answers Linux's password prompts")
+                    Text(Touch.available
+                        ? "For sudo and the prompts a desktop shows for system changes. Linux's password still works: dismiss the prompt, and it is asked for as before."
+                        : "This Mac has no Touch ID set up, so Linux goes on asking for its password.")
+                }
+                .disabled(!Touch.available && !model.touchID)
             } header: {
-                Text("Notifications and media")
+                Text("Notifications, media and Touch ID")
             }
             if Bundled.isBundle {
                 Section {

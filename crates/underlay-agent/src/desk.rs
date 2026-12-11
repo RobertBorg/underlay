@@ -84,13 +84,23 @@ impl Desks {
         inner.helpers.retain(|_, h| h.stdin.write_all(&out).is_ok());
     }
 
-    fn to_host(&self, b: Bridge) {
+    /// To the app, from the agent itself. False with no host to carry it.
+    pub fn send(&self, b: Bridge) -> bool {
+        self.to_host(b)
+    }
+
+    fn to_host(&self, b: Bridge) -> bool {
         let mut out = Vec::new();
         Msg::Bridge(b).encode(&mut out);
         let mut inner = self.0.lock().unwrap();
-        if let Some(Err(e)) = inner.host.as_mut().map(|h| h.write_all(&out)) {
-            eprintln!("desk: to the host: {e}");
-            inner.host = None;
+        match inner.host.as_mut().map(|h| h.write_all(&out)) {
+            Some(Ok(())) => true,
+            Some(Err(e)) => {
+                eprintln!("desk: to the host: {e}");
+                inner.host = None;
+                false
+            }
+            None => false,
         }
     }
 

@@ -25,6 +25,7 @@ pub fn main() {
     crate::exec::start();
     let desks = crate::desk::Desks::default();
     desks.start();
+    crate::touch::start(desks.clone());
     let mut wait = Duration::from_secs(1);
     loop {
         match connect() {
@@ -147,7 +148,11 @@ fn serve_messages(
             Msg::Clip(c) => sessions.mac_copied(c),
             Msg::Prefs(p) => follow.update(p),
             Msg::Account(a) => crate::account::received(&a),
-            Msg::Bridge(b) => desks.mac_said(b),
+            Msg::Bridge(b) => {
+                if !crate::touch::from_mac(&b) {
+                    desks.mac_said(b);
+                }
+            }
             Msg::Hello { .. } => bail!("a second hello from the host"),
         }
     }

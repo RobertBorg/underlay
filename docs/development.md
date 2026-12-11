@@ -350,6 +350,18 @@ unless switched on). `UNDERLAY_TRACE_BRIDGE=1` in the app's environment
 logs each message. Neither is one desktop's: anything that speaks MPRIS or
 posts notifications takes part.
 
+**Touch ID.** With `touchID` on, the app tells the agent (`touch-config`),
+which puts one line ahead of the password's in `/etc/pam.d/sudo` and
+`/etc/pam.d/polkit-1` (and takes it out when switched off): `auth
+sufficient pam_exec.so quiet /usr/lib/underlay/underlay-agent touch`. That
+command asks the agent over `/run/underlay/touch.sock`, the agent asks the
+app (`touch`), and the app asks for a finger (`LAContext`, biometrics only)
+while Linux is in front. A yes ends PAM's question; anything else (no
+sensor, no finger enrolled, the prompt dismissed, the app not in front, a
+minute gone, no host at all) and PAM asks for Linux's password as before.
+The password is never removed from the path, so a Mac without its
+fingerprints is a Linux that asks for its password.
+
 ## First run
 
 With no disk yet, the bundled app first shows a window: what Underlay
