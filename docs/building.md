@@ -179,7 +179,15 @@ If the repository has the secrets `SIGN_P12` (a base64-encoded PKCS #12
 file) and `SIGN_P12_PASSWORD`, the bundle is signed with that
 certificate. macOS ties permissions such as Accessibility to the
 signature, so releases signed with one certificate keep them across
-updates. Without the secrets the bundle is signed ad hoc.
+updates. Without the secrets the bundle is signed ad hoc. The project's
+releases are signed with a self-signed certificate that exists only as
+those secrets. Its public half is `dist/release-signing.pem`:
+
+```sh
+codesign -d --extract-certificates /Applications/Underlay.app   # writes codesign0
+openssl x509 -inform der -in codesign0 -noout -fingerprint -sha256
+openssl x509 -in dist/release-signing.pem -noout -fingerprint -sha256
+```
 
 `dist/shaders.tar.zst` is the starter shader log that the workflow passes
 to `dist/bundle.sh -s`.
