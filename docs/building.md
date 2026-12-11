@@ -26,7 +26,7 @@ On the Mac:
 - Go
 - Homebrew packages: `meson ninja pkgconf llvm lld libepoxy vulkan-loader
   vulkan-headers glslang spirv-tools spirv-headers spirv-llvm-translator
-  libclc zstd`
+  libclc lua zstd`
 
 For the guest kernel and packages:
 
