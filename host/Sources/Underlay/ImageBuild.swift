@@ -127,7 +127,8 @@ enum ImageBuild {
         vm.executableURL = Bundled.underlayd
         vm.arguments = ["--kernel", image.path, "--initrd", initrd.path, "--cmdline", "console=hvc0 quiet",
                         "--disk", dst.path, "--net", sock.path, "--share", "image=\(work.appendingPathComponent("share").path)",
-                        "--console", console.path, "--cpus", String(min(4, Bundled.cpus)), "--memory", "4096"]
+                        "--console", console.path, "--cpus", String(min(4, Bundled.cpus)), "--memory", "4096",
+                        "--icd", Bundled.icd.path]
         vm.standardOutput = FileHandle.nullDevice
         // What underlayd says for itself, for when it stops before the
         // installer has a console to write to.

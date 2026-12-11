@@ -202,8 +202,16 @@ fn main() -> Result<()> {
         bail!("at most {} displays", underlay_proto::MAX_SCANOUTS);
     }
 
+    // Without --icd: the one in the app this is a helper of, and only then
+    // the one in the tree it was built from, which no other Mac has.
     let icd = args.icd.clone().unwrap_or_else(|| {
-        PathBuf::from(env!("UNDERLAY_VENDOR_PREFIX")).join("share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json")
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/vulkan/kosmickrisp_icd.json")))
+            .filter(|p| p.exists());
+        bundled.unwrap_or_else(|| {
+            PathBuf::from(env!("UNDERLAY_VENDOR_PREFIX")).join("share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json")
+        })
     });
     if !icd.exists() {
         bail!("no Vulkan ICD at {}", icd.display());
